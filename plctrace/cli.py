@@ -1,0 +1,131 @@
+"""plctrace command line.
+
+    plctrace scenarios                          list the demo's fault scenarios
+    plctrace why M1Run --scenario jam_pe3       run the scenario, load the graph, explain M1Run
+    plctrace why C3 --scenario air_low --json   same, as JSON
+    plctrace load --scenario jam_pe3 --db store/jam_pe3
+                                                write the graph to a Relate store (for `relate` and MCP)
+    plctrace why M1Run --db store/jam_pe3       explain from a stored graph, no simulation
+    plctrace cypher "MATCH (t:Tag {io:'DI'}) RETURN t.short, t.value" --scenario jam_pe3
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from . import graph
+from .sim.run import load_demo, run_scenario
+from .why import Tracer, render
+
+DEFAULT_DEMO = Path(__file__).resolve().parents[1] / "demo" / "line"
+
+
+def _demo(args):
+    return load_demo(args.demo or DEFAULT_DEMO)
+
+
+def _conn(args):
+    """A connection to a stored graph (--db) or a fresh in-memory graph for --scenario."""
+    if args.db and not args.scenario:
+        if not Path(args.db).exists():
+            sys.exit(f"no Relate store at {args.db}: create it with `plctrace load --db {args.db}`")
+        return graph.connect(args.db)
+    demo = _demo(args)
+    if args.scenario and args.scenario != "normal" and args.scenario not in demo.scenarios:
+        sys.exit(f"unknown scenario {args.scenario!r}; try: {', '.join(demo.scenarios)}")
+    name = None if args.scenario in (None, "normal") else args.scenario
+    sim = run_scenario(demo, name)
+    conn = graph.connect(args.db or ":memory:")
+    graph.load(conn, demo, sim.engine, name)
+    return conn
+
+
+def cmd_scenarios(args):
+    demo = _demo(args)
+    print(f"{demo.plant.line} ({demo.folder})")
+    for name, sc in demo.scenarios.items():
+        print(f"  {name:15} {sc.get('title', '')}   (ask: {sc.get('ask', '')})")
+
+
+def _use_color(args) -> bool:
+    """Colour on a terminal, unless --no-color or NO_COLOR is set. Turns on ANSI codes on Windows."""
+    if args.no_color or os.environ.get("NO_COLOR") or not sys.stdout.isatty():
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            k = ctypes.windll.kernel32
+            h = k.GetStdHandle(-11)                     # STD_OUTPUT_HANDLE
+            mode = ctypes.c_uint32()
+            if not k.GetConsoleMode(h, ctypes.byref(mode)):
+                return False
+            k.SetConsoleMode(h, mode.value | 4)         # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+        except (AttributeError, OSError):
+            return False
+    return True
+
+
+def cmd_why(args):
+    conn = _conn(args)
+    try:
+        t = Tracer(conn).why(args.name)
+    except KeyError as e:
+        sys.exit(str(e.args[0]))
+    if args.json:
+        print(json.dumps(t.to_dict(), indent=2, default=str))
+    else:
+        print(render(t, color=_use_color(args)))
+
+
+def cmd_load(args):
+    if not args.db:
+        sys.exit("--db is required")
+    conn = _conn(args)
+    print(json.dumps(graph.counts(conn), indent=2))
+    conn.close()
+    print(f"graph written to {args.db}")
+
+
+def cmd_cypher(args):
+    conn = _conn(args)
+    rows = [dict(r) for r in conn.execute(args.query)]
+    print(json.dumps(rows, indent=2, default=str))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="plctrace", description="Ask a PLC program why an output is off.")
+    ap.add_argument("--demo", help="demo folder with .st, plant.yaml, scenarios.yaml (default: demo/line)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def common(p):
+        p.add_argument("--scenario", "-s", help="fault scenario to simulate first (or 'normal')")
+        p.add_argument("--db", help="Relate store (directory): read from it, or write to it with load")
+
+    p = sub.add_parser("scenarios", help="list fault scenarios")
+    p.set_defaults(fn=cmd_scenarios)
+    p = sub.add_parser("why", help="explain a tag, device or zone")
+    p.add_argument("name", help="tag (M1Run, C3.Fault), device (M1, PE3) or zone (C3)")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--no-color", action="store_true", help="plain text (also when NO_COLOR is set)")
+    common(p)
+    p.set_defaults(fn=cmd_why)
+    p = sub.add_parser("load", help="simulate and write the graph to a Relate store")
+    common(p)
+    p.set_defaults(fn=cmd_load)
+    p = sub.add_parser("cypher", help="run a Cypher query on the graph")
+    p.add_argument("query")
+    common(p)
+    p.set_defaults(fn=cmd_cypher)
+
+    args = ap.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()

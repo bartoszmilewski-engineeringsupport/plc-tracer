@@ -1,0 +1,78 @@
+# Tote line 2: five belt conveyors into a palletiser.
+# Signals name PLC variables of program Line (short names are fine).
+
+line: Tote line 2
+program: Line
+
+zones:
+  - name: C1
+    description: Infeed conveyor
+    length_m: 3.0
+    speed_mps: 0.5
+    motor: {name: M1, run: M1Run, feedback: M1Fb, location: "C1 tail end, aisle side; contactor KM1 in panel CP1"}
+    eye: {name: PE1, signal: PE1, location: "C1 discharge, right-hand side, 150 mm before the end"}
+  - name: C2
+    description: Conveyor 2
+    length_m: 4.0
+    speed_mps: 0.5
+    motor: {name: M2, run: M2Run, feedback: M2Fb, location: "C2 tail end, aisle side; contactor KM2 in panel CP1"}
+    eye: {name: PE2, signal: PE2, location: "C2 discharge, right-hand side"}
+  - name: C3
+    description: Transfer conveyor with pusher
+    length_m: 2.0
+    speed_mps: 0.5
+    motor: {name: M3, run: M3Run, feedback: M3Fb, location: "C3 under the transfer guard; contactor KM3 in panel CP1"}
+    eye: {name: PE3, signal: PE3, location: "C3 discharge, inside the transfer guard"}
+  - name: C4
+    description: Conveyor 4
+    length_m: 4.0
+    speed_mps: 0.5
+    motor: {name: M4, run: M4Run, feedback: M4Fb, location: "C4 head end, mezzanine side; contactor KM4 in panel CP2"}
+    eye: {name: PE4, signal: PE4, location: "C4 discharge, left-hand side"}
+  - name: C5
+    description: Palletiser infeed conveyor
+    length_m: 3.0
+    speed_mps: 0.5
+    motor: {name: M5, run: M5Run, feedback: M5Fb, location: "C5 tail end by the palletiser fence; contactor KM5 in panel CP2"}
+    eye: {name: PE5, signal: PE5, location: "C5 discharge at the palletiser infeed"}
+
+downstream:
+  name: PAL1
+  kind: palletiser
+  signal: PalletReady
+  location: "End of line 2, behind the fence"
+  cycle_s: 0.6          # busy time per tote taken
+
+devices:
+  - {name: S1, kind: start_button, signal: StartPb, location: "Operator station OS1 at C1"}
+  - {name: S2, kind: stop_button, signal: StopPb, normally_closed: true, location: "Operator station OS1 at C1"}
+  - name: K1
+    kind: safety_relay
+    signal: SafetyOk
+    location: "Panel CP1, DIN rail 2"
+    fed_by: [ES1, ES2, GD1]       # K1 output is on only while all of these are healthy
+  - {name: ES1, kind: estop, signal: Es1Ok, normally_closed: true, location: "Operator station OS1 at C1"}
+  - {name: ES2, kind: estop, signal: Es2Ok, normally_closed: true, location: "Palletiser fence gate"}
+  - {name: GD1, kind: guard_door, signal: DoorClosed, normally_closed: true, location: "Transfer guard at C3, aisle side"}
+  - {name: PS1, kind: pressure_switch, signal: AirOk, location: "Valve island at C3, under the pusher; set point 5.5 bar"}
+  - {name: H1, kind: lamp, signal: LampRun, location: "Operator station OS1, green"}
+  - {name: H2, kind: lamp, signal: LampFault, location: "Operator station OS1, red"}
+
+# What a TRUE value of these tags means, for the tracer's verdict.
+tag_roles:
+  "*.Waiting": wait     # a tote waits for the next zone: normal, not a fault
+  "*.Fault": fault
+
+alarms:
+  - {code: A101, text: "C1 motor M1: no feedback", tag: C1.FaultCode, value: 1}
+  - {code: A102, text: "C1 jam at PE1", tag: C1.FaultCode, value: 2}
+  - {code: A201, text: "C2 motor M2: no feedback", tag: C2.FaultCode, value: 1}
+  - {code: A202, text: "C2 jam at PE2", tag: C2.FaultCode, value: 2}
+  - {code: A301, text: "C3 motor M3: no feedback", tag: C3.FaultCode, value: 1}
+  - {code: A302, text: "C3 jam at PE3", tag: C3.FaultCode, value: 2}
+  - {code: A401, text: "C4 motor M4: no feedback", tag: C4.FaultCode, value: 1}
+  - {code: A402, text: "C4 jam at PE4", tag: C4.FaultCode, value: 2}
+  - {code: A501, text: "C5 motor M5: no feedback", tag: C5.FaultCode, value: 1}
+  - {code: A502, text: "C5 jam at PE5", tag: C5.FaultCode, value: 2}
+  - {code: A010, text: "Safety circuit open (K1)", tag: SafetyOk, value: false}
+  - {code: A011, text: "Air pressure low at C3 (PS1)", tag: AirOk, value: false}

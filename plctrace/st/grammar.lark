@@ -1,0 +1,85 @@
+// IEC 61131-3 Structured Text, the subset PLC Tracer reads.
+// PROGRAM / FUNCTION_BLOCK / FUNCTION, VAR blocks with AT addresses, assignments,
+// FB calls with formal parameters, IF / ELSIF / ELSE, CASE, RETURN, EXIT, expressions.
+
+start: _item*
+_item: program | function_block | function | var_block
+
+program: "PROGRAM"i NAME var_block* stmt_list "END_PROGRAM"i
+function_block: "FUNCTION_BLOCK"i NAME var_block* stmt_list "END_FUNCTION_BLOCK"i
+function: "FUNCTION"i NAME ":" type_spec var_block* stmt_list "END_FUNCTION"i
+
+var_block: VAR_SECTION var_qual? var_decl* "END_VAR"i
+VAR_SECTION.3: /(VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR_EXTERNAL|VAR_GLOBAL|VAR)\b/i
+var_qual: QUAL
+QUAL.3: /(CONSTANT|RETAIN|PERSISTENT)\b/i
+
+var_decl: name_list location? ":" type_spec (":=" init)? ";"
+name_list: NAME ("," NAME)*
+location: "AT"i DIRECT_ADDR
+DIRECT_ADDR: /%[IQM][XBWDL]?[0-9]+(\.[0-9]+)*/i
+type_spec: NAME ("[" INT_LIT "]")?
+?init: expr | struct_init
+struct_init: "(" field_init ("," field_init)* ")"
+field_init: NAME ":=" expr
+
+stmt_list: _stmt*
+_stmt: assign | fb_call | if_stmt | case_stmt | return_stmt | exit_stmt | ";"
+
+assign: ref ":=" expr ";"
+fb_call: ref "(" (param ("," param)*)? ")" ";"
+param: NAME ":=" expr   -> param_in
+     | NAME "=>" ref    -> param_out
+
+if_stmt: "IF"i expr "THEN"i stmt_list elsif_clause* else_clause? "END_IF"i
+elsif_clause: "ELSIF"i expr "THEN"i stmt_list
+else_clause: "ELSE"i stmt_list
+
+case_stmt: "CASE"i expr "OF"i case_elem+ else_clause? "END_CASE"i
+case_elem: case_label ("," case_label)* ":" stmt_list
+case_label: signed_int (".." signed_int)?
+signed_int: ADD_OP? INT_LIT
+
+return_stmt: "RETURN"i ";"
+exit_stmt: "EXIT"i ";"
+
+?expr: or_expr
+?or_expr: xor_expr | or_expr "OR"i xor_expr       -> or_
+?xor_expr: and_expr | xor_expr "XOR"i and_expr    -> xor_
+?and_expr: eq_expr | and_expr ("AND"i | "&") eq_expr -> and_
+?eq_expr: rel_expr | eq_expr EQ_OP rel_expr       -> cmp
+?rel_expr: add_expr | rel_expr REL_OP add_expr    -> cmp
+?add_expr: mul_expr | add_expr ADD_OP mul_expr    -> arith
+?mul_expr: unary | mul_expr MUL_OP unary          -> arith
+         | mul_expr "MOD"i unary                  -> mod_
+?unary: primary
+      | "NOT"i unary                              -> not_
+      | ADD_OP unary                              -> sign
+?primary: literal | ref | call | "(" expr ")"
+call: NAME "(" (expr ("," expr)*)? ")"
+ref: NAME ("." NAME)*
+
+literal: BOOL_LIT | TIME_LIT | TYPED_LIT | REAL_LIT | INT_LIT | STRING_LIT
+
+EQ_OP: "=" | "<>"
+REL_OP: "<=" | ">=" | "<" | ">"
+ADD_OP: "+" | "-"
+MUL_OP: "*" | "/"
+
+BOOL_LIT.3: /(TRUE|FALSE)\b/i
+TIME_LIT.3: /(T|TIME|LTIME)#[-0-9a-z_.]+/i
+TYPED_LIT.3: /(BOOL|SINT|INT|DINT|LINT|USINT|UINT|UDINT|ULINT|BYTE|WORD|DWORD|LWORD|REAL|LREAL)#[-+0-9a-z_.]+/i
+REAL_LIT.2: /[0-9][0-9_]*\.[0-9][0-9_]*([eE][-+]?[0-9]+)?/
+INT_LIT: /16#[0-9a-f_]+/i | /2#[01_]+/ | /[0-9][0-9_]*/
+STRING_LIT: /'[^']*'/
+NAME: /[A-Za-z_][A-Za-z0-9_]*/i
+
+COMMENT: /\(\*[\s\S]*?\*\)/
+LINE_COMMENT: /\/\/[^\n]*/
+PRAGMA: /\{[^}]*\}/
+
+%import common.WS
+%ignore WS
+%ignore COMMENT
+%ignore LINE_COMMENT
+%ignore PRAGMA

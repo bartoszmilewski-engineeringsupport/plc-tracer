@@ -1,0 +1,112 @@
+"""Load a demo (program + plant + scenarios) and run scenarios."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from ..plant import Plant, load_plant
+from ..program import Program, build
+from ..st.parser import parse_files
+from .beltline import BeltLine
+from .engine import Engine
+
+DT_MS = 20
+
+
+@dataclass
+class Demo:
+    folder: Path
+    program: Program
+    plant: Plant
+    scenarios: dict[str, dict[str, Any]] = field(default_factory=dict)
+    warmup_s: float = 30.0
+    notes: dict[str, str] = field(default_factory=dict)      # file name -> markdown
+
+
+def load_demo(folder: str | Path) -> Demo:
+    folder = Path(folder)
+    sts = sorted(folder.glob("*.st"))
+    if not sts:
+        raise FileNotFoundError(f"no .st files in {folder}")
+    program = build(parse_files(sts))
+    plant = load_plant(folder / "plant.yaml", program)
+    demo = Demo(folder, program, plant)
+    sc = folder / "scenarios.yaml"
+    if sc.exists():
+        data = yaml.safe_load(sc.read_text(encoding="utf-8"))
+        demo.scenarios = data.get("scenarios", {})
+        demo.warmup_s = float(data.get("warmup_s", 30))
+    notes = folder / "notes"
+    if notes.is_dir():
+        demo.notes = {p.name: p.read_text(encoding="utf-8") for p in sorted(notes.glob("*.md"))}
+    return demo
+
+
+class Sim:
+    def __init__(self, demo: Demo, dt_ms: int = DT_MS):
+        self.demo = demo
+        self.engine = Engine(demo.program)
+        self.line = BeltLine(demo.plant, self.engine)
+        self.dt = dt_ms
+
+    def run(self, seconds: float):
+        for _ in range(int(round(seconds * 1000 / self.dt))):
+            self.line.tick(self.dt)
+
+    def start_line(self):
+        for d in self.demo.plant.devices.values():
+            if d.kind == "start_button":
+                self.line.press(d.name)
+                return
+        raise ValueError("the plant has no start button")
+
+    def do(self, step: dict):
+        act, target, value = step["do"], step.get("target"), step.get("value")
+        b = self.line
+        if act == "press":
+            b.press(target)
+        elif act == "hold":
+            b.hold(target, True if value is None else bool(value))
+        elif act == "release":
+            b.hold(target, False)
+        elif act == "break_motor":
+            b.break_motor(target, True if value is None else bool(value))
+        elif act == "jam":
+            b.jam(target)
+        elif act == "clear_jam":
+            b.clear_jam(target)
+        elif act == "eye":
+            b.eye(target, value)
+        elif act == "air":
+            b.air(bool(value))
+        elif act == "pallet":
+            b.pallet(bool(value))
+        elif act == "start":
+            self.start_line()
+        else:
+            raise ValueError(f"unknown action {act!r}")
+
+
+def run_scenario(demo: Demo, name: str | None) -> Sim:
+    """Start the line, warm up, apply the scenario. name=None: normal running only."""
+    sim = Sim(demo)
+    sim.run(1.0)
+    sim.start_line()
+    sim.run(demo.warmup_s)
+    if name is None:
+        return sim
+    sc = demo.scenarios[name]
+    steps = sorted(sc.get("steps", []), key=lambda s: s.get("at", 0))
+    t = 0.0
+    for st in steps:
+        at = float(st.get("at", 0))
+        if at > t:
+            sim.run(at - t)
+            t = at
+        sim.do(st)
+    sim.run(max(float(sc.get("run_s", 5)) - t, 0))
+    return sim

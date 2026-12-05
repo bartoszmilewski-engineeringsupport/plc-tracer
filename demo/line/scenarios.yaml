@@ -1,0 +1,48 @@
+# Fault scenarios for the demo line. Each one: start the line, let it run warmup_s,
+# apply the steps (at = seconds after the warm-up), then run run_s more seconds.
+# `ask` is the question the demo puts to the tracer.
+
+warmup_s: 30
+
+scenarios:
+  jam_pe3:
+    title: A tote jams at the end of C3
+    ask: M1Run
+    steps:
+      - {at: 0, do: jam, target: C3}
+    run_s: 15
+
+  broken_m4:
+    title: Motor M4 does not start (contactor KM4 fails)
+    ask: M2Run
+    steps:
+      - {at: 0, do: break_motor, target: M4}
+    run_s: 5
+
+  estop_es2:
+    title: Someone presses e-stop ES2 at the palletiser fence
+    ask: M3Run
+    steps:
+      - {at: 0, do: hold, target: ES2}
+    run_s: 3
+
+  door_open:
+    title: The transfer guard door at C3 is opened
+    ask: LampRun
+    steps:
+      - {at: 0, do: hold, target: GD1}
+    run_s: 3
+
+  air_low:
+    title: Air pressure drops at the C3 pusher
+    ask: M1Run
+    steps:
+      - {at: 0, do: air, value: false}
+    run_s: 3
+
+  pallet_change:
+    title: The palletiser changes a pallet (normal wait, not a fault)
+    ask: M4Run
+    steps:
+      - {at: 0, do: pallet, value: true}
+    run_s: 20
