@@ -6,6 +6,7 @@
     plctrace load --scenario jam_pe3 --db store/jam_pe3
                                                 write the graph to a Relate store (for `relate` and MCP)
     plctrace why M1Run --db store/jam_pe3       explain from a stored graph, no simulation
+    plctrace mcp --scenario jam_pe3             MCP server on stdio, for any MCP client
     plctrace cypher "MATCH (t:Tag {io:'DI'}) RETURN t.short, t.value" --scenario jam_pe3
 """
 
@@ -99,6 +100,11 @@ def cmd_cypher(args):
     print(json.dumps(rows, indent=2, default=str))
 
 
+def cmd_mcp(args):
+    from .server import main as serve
+    serve(args.demo, args.scenario, args.db)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="plctrace", description="Ask a PLC program why an output is off.")
     ap.add_argument("--demo", help="demo folder with .st, plant.yaml, scenarios.yaml (default: demo/line)")
@@ -123,6 +129,9 @@ def main(argv=None):
     p.add_argument("query")
     common(p)
     p.set_defaults(fn=cmd_cypher)
+    p = sub.add_parser("mcp", help="run the MCP server on stdio (for any MCP client)")
+    common(p)
+    p.set_defaults(fn=cmd_mcp)
 
     args = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):

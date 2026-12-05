@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "plc-tracer": {
+      "command": "plctrace",
+      "args": ["mcp", "--scenario", "jam_pe3"]
+    }
+  }
+}

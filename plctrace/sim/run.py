@@ -100,13 +100,17 @@ def run_scenario(demo: Demo, name: str | None) -> Sim:
     if name is None:
         return sim
     sc = demo.scenarios[name]
-    steps = sorted(sc.get("steps", []), key=lambda s: s.get("at", 0))
+    play(sim, sc.get("steps", []), float(sc.get("run_s", 5)))
+    return sim
+
+
+def play(sim: Sim, steps: list[dict], run_s: float):
+    """Do each step at its `at` (seconds from now), then run until `run_s`."""
     t = 0.0
-    for st in steps:
+    for st in sorted(steps, key=lambda s: float(s.get("at", 0))):
         at = float(st.get("at", 0))
         if at > t:
             sim.run(at - t)
             t = at
         sim.do(st)
-    sim.run(max(float(sc.get("run_s", 5)) - t, 0))
-    return sim
+    sim.run(max(run_s - t, 0))
