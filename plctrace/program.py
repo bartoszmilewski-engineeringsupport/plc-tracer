@@ -232,10 +232,15 @@ def _const(e, where: str):
     raise ProgramError(f"{where}: initial values must be constants")
 
 
+TRUE = ("lit", True, "BOOL")
+
+
 class _Builder:
     def __init__(self, source: Source):
         self.s = source
         self.p = Program(source)
+        self._nesting: list[str] = []      # FB types being instantiated, to catch a FB inside itself
+        self._called: dict[str, str] = {}  # FB instance -> where it is called
 
     # instances and tags
     def add_tag(self, tag: Tag):
@@ -243,12 +248,16 @@ class _Builder:
         self.p._lower[tag.path.lower()] = tag.path
 
     def instantiate(self, pou: Pou, path: str, parent: str | None, comment: str = ""):
+        if pou.name.lower() in self._nesting:
+            raise ProgramError(f"{pou.file}: {pou.name} contains an instance of itself ({path})")
+        self._nesting.append(pou.name.lower())
         self.p.instances[path] = Instance(path, pou.name, False, parent, comment)
         self.p._lower[path.lower()] = path
         for v in pou.vars:
             if v.section == "VAR_EXTERNAL":
                 continue
             self.add_var(v, path, pou)
+        self._nesting.pop()
 
     def add_var(self, v: Var, owner: str, pou: Pou | None):
         path = f"{owner}.{v.name}" if owner else v.name
@@ -358,59 +367,111 @@ class _Builder:
                 br = [(labels, self.compile(b, pou, inst, ids)) for labels, b in st.branches]
                 eb = self.compile(st.else_body, pou, inst, ids) if st.else_body is not None else None
                 out.append(RCase(sid, self.rexpr(st.selector, pou, inst, st.line), br, eb, st.line))
-            elif isinstance(st, (Return, Exit)):
+            elif isinstance(st, Return):
                 out.append(RReturn(sid, st.line))
+            elif isinstance(st, Exit):
+                raise ProgramError(f"{pou.file}:{st.line}: EXIT outside a loop (loops are not supported)")
         return out
 
     # writes
+    @staticmethod
+    def _case_cond(selector, labels):
+        lc = None
+        for lo, hi in labels:
+            if lo == hi:
+                c = ("bin", "=", selector, ("lit", lo, "INT"))
+            else:
+                c = ("bin", "AND", ("bin", ">=", selector, ("lit", lo, "INT")),
+                     ("bin", "<=", selector, ("lit", hi, "INT")))
+            lc = c if lc is None else ("bin", "OR", lc, c)
+        return lc
+
+    def _ret_body(self, body):
+        """The condition under which `body` runs a RETURN: None = never, TRUE = always."""
+        out = None
+        for st in body:
+            c = self._ret_stmt(st)
+            if c is None:
+                continue
+            out = c if out is None else ("bin", "OR", out, c)
+            if c == TRUE:
+                return TRUE
+        return out
+
+    def _ret_stmt(self, st):
+        if isinstance(st, RReturn):
+            return TRUE
+        if isinstance(st, (RIf, RCase)):
+            if isinstance(st, RIf):
+                branches = st.branches
+            else:
+                branches = [(self._case_cond(st.selector, labels), b) for labels, b in st.branches]
+            out, prior = None, []
+            arms = branches + ([(None, st.else_body)] if st.else_body else [])
+            for c, b in arms:
+                r = self._ret_body(b)
+                if r is not None:
+                    term = X.AND(*[X.NOT(x) for x in prior], c, None if r == TRUE else r) or TRUE
+                    out = term if out is None else ("bin", "OR", out, term)
+                if c is not None:
+                    prior.append(c)
+            return out
+        return None
+
     def walk(self, body, guard, inst: str, cond=None):
         ins = self.p.instances[inst]
         pou = self.s.pou(ins.type)
         text = lambda a, b: self.s.text(pou, a, b)  # noqa: E731
         for st in body:
-            if isinstance(st, RAssign):
-                self.p.writes.append(Write(st.id, st.tag, st.expr, guard, "assign", inst, pou.name,
-                                           st.line, st.line, pou.file, text(st.line, st.line), cond=cond))
-            elif isinstance(st, RIf):
-                prior = []
-                for c, b in st.branches:
-                    self.walk(b, X.AND(guard, *[X.NOT(x) for x in prior], c), inst, X.AND(cond, c))
-                    prior.append(c)
-                if st.else_body:
-                    nots = [X.NOT(x) for x in prior]
-                    self.walk(st.else_body, X.AND(guard, *nots), inst, X.AND(cond, *nots))
-            elif isinstance(st, RCase):
-                prior = []
-                for labels, b in st.branches:
-                    lc = None
-                    for lo, hi in labels:
-                        if lo == hi:
-                            c = ("bin", "=", st.selector, ("lit", lo, "INT"))
-                        else:
-                            c = ("bin", "AND", ("bin", ">=", st.selector, ("lit", lo, "INT")),
-                                 ("bin", "<=", st.selector, ("lit", hi, "INT")))
-                        lc = c if lc is None else ("bin", "OR", lc, c)
-                    self.walk(b, X.AND(guard, *[X.NOT(x) for x in prior], lc), inst, X.AND(cond, lc))
-                    prior.append(lc)
-                if st.else_body:
-                    nots = [X.NOT(x) for x in prior]
-                    self.walk(st.else_body, X.AND(guard, *nots), inst, X.AND(cond, *nots))
-            elif isinstance(st, RCall):
-                line_text = text(st.line, st.end_line)
-                for pin, e in st.inputs:
-                    self.p.writes.append(Write(f"{st.id}:{pin.rsplit('.', 1)[1]}", pin, e, guard, "fbin",
-                                               inst, pou.name, st.line, st.end_line, pou.file, line_text,
-                                               cond=cond))
-                if st.builtin:
-                    for pin, e in builtin_logic(st.fbtype, st.inst).items():
-                        self.p.writes.append(Write(f"{st.id}:{st.fbtype}.{pin}", f"{st.inst}.{pin}", e, guard,
-                                                   "builtin", st.inst, st.fbtype, st.line, st.line, pou.file,
-                                                   line_text, fb=st.fbtype, pin=pin, cond=cond))
-                else:
-                    self.walk(self.p.bodies[st.inst], guard, st.inst, cond)
-                for target, src in st.outputs:
-                    self.p.writes.append(Write(f"{st.id}:=>{target}", target, ("ref", src), guard, "fbout",
-                                               inst, pou.name, st.line, st.line, pou.file, line_text, cond=cond))
+            self._walk_stmt(st, guard, inst, cond, pou, text)
+            rc = self._ret_stmt(st)          # statements after a RETURN run only when it did not
+            if rc == TRUE:
+                break
+            if rc is not None:
+                guard, cond = X.AND(guard, X.NOT(rc)), X.AND(cond, X.NOT(rc))
+
+    def _walk_stmt(self, st, guard, inst: str, cond, pou, text):
+        if isinstance(st, RAssign):
+            self.p.writes.append(Write(st.id, st.tag, st.expr, guard, "assign", inst, pou.name,
+                                       st.line, st.line, pou.file, text(st.line, st.line), cond=cond))
+        elif isinstance(st, RIf):
+            prior = []
+            for c, b in st.branches:
+                self.walk(b, X.AND(guard, *[X.NOT(x) for x in prior], c), inst, X.AND(cond, c))
+                prior.append(c)
+            if st.else_body:
+                nots = [X.NOT(x) for x in prior]
+                self.walk(st.else_body, X.AND(guard, *nots), inst, X.AND(cond, *nots))
+        elif isinstance(st, RCase):
+            prior = []
+            for labels, b in st.branches:
+                lc = self._case_cond(st.selector, labels)
+                self.walk(b, X.AND(guard, *[X.NOT(x) for x in prior], lc), inst, X.AND(cond, lc))
+                prior.append(lc)
+            if st.else_body:
+                nots = [X.NOT(x) for x in prior]
+                self.walk(st.else_body, X.AND(guard, *nots), inst, X.AND(cond, *nots))
+        elif isinstance(st, RCall):
+            line_text = text(st.line, st.end_line)
+            for pin, e in st.inputs:
+                self.p.writes.append(Write(f"{st.id}:{pin.rsplit('.', 1)[1]}", pin, e, guard, "fbin",
+                                           inst, pou.name, st.line, st.end_line, pou.file, line_text,
+                                           cond=cond))
+            if st.builtin:
+                for pin, e in builtin_logic(st.fbtype, st.inst).items():
+                    self.p.writes.append(Write(f"{st.id}:{st.fbtype}.{pin}", f"{st.inst}.{pin}", e, guard,
+                                               "builtin", st.inst, st.fbtype, st.line, st.line, pou.file,
+                                               line_text, fb=st.fbtype, pin=pin, cond=cond))
+            else:
+                where = f"{pou.file}:{st.line}"
+                if st.inst in self._called:
+                    raise ProgramError(f"{where}: {st.inst} is already called at {self._called[st.inst]}; "
+                                       "PLC Tracer needs one call per FB instance")
+                self._called[st.inst] = where
+                self.walk(self.p.bodies[st.inst], guard, st.inst, cond)
+            for target, src in st.outputs:
+                self.p.writes.append(Write(f"{st.id}:=>{target}", target, ("ref", src), guard, "fbout",
+                                           inst, pou.name, st.line, st.line, pou.file, line_text, cond=cond))
 
     def build(self, programs: list[str] | None) -> Program:
         for g in self.s.globals:

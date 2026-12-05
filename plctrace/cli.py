@@ -34,6 +34,9 @@ def _conn(args):
         if not Path(args.db).exists():
             sys.exit(f"no Relate store at {args.db}: create it with `plctrace load --db {args.db}`")
         return graph.connect(args.db)
+    if args.db and args.cmd != "load":
+        sys.exit(f"`{args.cmd}` reads a store and never rewrites it: drop --scenario, "
+                 f"or write the store first with `plctrace load --scenario ... --db {args.db}`")
     demo = _demo(args)
     if args.scenario and args.scenario != "normal" and args.scenario not in demo.scenarios:
         sys.exit(f"unknown scenario {args.scenario!r}; try: {', '.join(demo.scenarios)}")

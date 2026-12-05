@@ -26,10 +26,13 @@ from typing import Any
 
 from . import expr as X
 from .graph import jload_expr
+from .sim.engine import FIELD
 
 MAX_DEPTH = 24
 SAME_TIME_MS = 500        # terms that changed this close together count as simultaneous
 REMEDY_DEPTH = 6
+
+Moment = tuple[int, int]   # (t ms, event number): the state just before that event
 
 KIND_WORD = {
     "photo_eye": "photo-eye", "motor": "motor", "estop": "e-stop", "guard_door": "guard door",
@@ -151,6 +154,9 @@ def _merge(items):
 
 
 class Tracer:
+    """Walks the graph. Times in the past are *moments* `(t_ms, i)`: the state just before
+    event number `i`, so the order of writes inside one scan is kept."""
+
     def __init__(self, conn):
         self.c = conn
         line = self._one("MATCH (l:Line) RETURN properties(l) AS l")
@@ -161,6 +167,7 @@ class Tracer:
         self._tags: dict[str, dict] = {}
         self._writers: dict[str, list[dict]] = {}
         self._ctx: dict[str, dict] = {}
+        self._values: dict[tuple[str, int], Any] = {}
 
     # --- graph access ---------------------------------------------------------------
     def _q(self, query: str, **params) -> list[dict]:
@@ -207,20 +214,30 @@ class Tracer:
         r = self._one("MATCH (s:Stmt {id: $id}) RETURN properties(s) AS s", id=sid)
         return r["s"] if r else None
 
-    def event_at(self, path: str, at: int) -> dict | None:
-        r = self._one("MATCH (e:Event)-[:CHANGED]->(:Tag {path: $p}) WHERE e.t <= $at "
-                      "RETURN properties(e) AS e ORDER BY e.t DESC, e.i DESC LIMIT 1", p=path, at=at)
+    def event_at(self, path: str, at: Moment | None = None) -> dict | None:
+        """The last change of `path` before moment `at` (or the last change of all)."""
+        if at is None:
+            r = self._one("MATCH (e:Event)-[:CHANGED]->(:Tag {path: $p}) "
+                          "RETURN properties(e) AS e ORDER BY e.i DESC LIMIT 1", p=path)
+        else:
+            r = self._one("MATCH (e:Event)-[:CHANGED]->(:Tag {path: $p}) WHERE e.i < $i "
+                          "RETURN properties(e) AS e ORDER BY e.i DESC LIMIT 1", p=path, i=at[1])
         return r["e"] if r else None
 
-    def value_at(self, path: str, at: int | None):
-        if at is None or at >= self.now:
+    def value_at(self, path: str, at: Moment | None):
+        if at is None:
             return self.tag(path)["value"]
-        ev = self.event_at(path, at)
-        if ev is not None:
-            return ev["new"]
-        r = self._one("MATCH (e:Event)-[:CHANGED]->(:Tag {path: $p}) RETURN e.old AS v ORDER BY e.t, e.i LIMIT 1",
-                      p=path)
-        return r["v"] if r else self.tag(path)["value"]
+        key = (path, at[1])
+        if key not in self._values:
+            ev = self.event_at(path, at)
+            if ev is not None:
+                v = ev["new"]
+            else:
+                r = self._one("MATCH (e:Event)-[:CHANGED]->(:Tag {path: $p}) RETURN e.old AS v ORDER BY e.i LIMIT 1",
+                              p=path)
+                v = r["v"] if r else self.tag(path)["value"]
+            self._values[key] = v
+        return self._values[key]
 
     def context(self, path: str) -> dict:
         if path in self._ctx:
@@ -263,16 +280,20 @@ class Tracer:
         t.summary = self._summary(t)
         return t
 
-    def _node(self, path: str, at: int | None, role: str) -> Node:
+    def _node(self, path: str, at: Moment | None, role: str) -> Node:
         t = self.tag(path)
-        n = Node(path, t["short"], self.value_at(path, at), role, at=at, comment=t.get("comment", ""),
-                 io=t.get("io", ""), tag_role=t.get("role", ""))
+        n = Node(path, t["short"], self.value_at(path, at), role, at=at[0] if at else None,
+                 comment=t.get("comment", ""), io=t.get("io", ""), tag_role=t.get("role", ""))
         ctx = self.context(path)
         n.device = ctx["device"]
         n.alarms = ctx["alarms"] if at is None else []
         return n
 
-    def explain(self, path: str, at: int | None, depth: int, role: str, remedy: bool = False) -> Node:
+    def _no_history(self, default: str) -> str:
+        hf = self.line.get("history_from") or 0
+        return f"unchanged since {secs(hf)} (older history is not loaded)" if hf else default
+
+    def explain(self, path: str, at: Moment | None, depth: int, role: str, remedy: bool = False) -> Node:
         n = self._node(path, at, role)
         key = (path, at, remedy)
         if key in self._seen:
@@ -280,7 +301,7 @@ class Tracer:
             return n
         self._seen.add(key)
         if n.io in ("DI", "AI") or not self.writers(path):
-            return self._input(n, depth, remedy)
+            return self._input(n, at, depth, remedy)
         if depth >= (REMEDY_DEPTH if remedy else MAX_DEPTH):
             n.kind = "depth"
             return n
@@ -288,67 +309,98 @@ class Tracer:
             cur = [w for w in self.writers(path) if w["last_t"] == self.now]
             if cur:
                 w = max(cur, key=lambda s: s["seq"])
-                self._write(n, w, json.loads(w["last_reads"] or "{}"), None, depth, remedy)
+                reads = json.loads(w["last_reads"] or "{}")
+                ev = self.event_at(path)
+                if (ev is not None and ev["by"] != FIELD and ev["t"] < self.now
+                        and self._self_held(w, path, reads, n.value)):
+                    self._latched(n, ev, depth, remedy, seal=True)    # a seal-in: explain what set it
+                    return n
+                self._write(n, w, reads, None, depth, remedy)
+                if jload_expr(w["expr"])[0] == "lit" and not w.get("cond"):
+                    self._overrides(n, w, depth, remedy)             # a default: why no later write changed it
                 return n
-            ev = self.event_at(path, self.now)
+            ev = self.event_at(path)
             if ev is None:
                 n.kind = "initial"
-                n.text = "never written since start-up"
+                n.text = self._no_history("unchanged since start-up")
                 return n
-            n.kind = "latched"
-            n.since = ev["t"]
-            n.text = f"held since {secs(ev['t'])} ({secs(self.now - ev['t'])} ago)"
-            w = self.stmt(ev["by"])
-            if w:
-                self._write(n, w, json.loads(ev["reads"] or "{}"), ev["t"], depth, remedy)
-            if not remedy:
-                self._add_remedy(n, depth)
+            self._latched(n, ev, depth, remedy)
             return n
         ev = self.event_at(path, at)
         if ev is None:
             n.kind = "initial"
-            n.text = "unchanged since start-up"
+            n.text = self._no_history("unchanged since start-up")
             return n
         n.kind = "changed"
         n.since = ev["t"]
         n.text = f"became {fmt(ev['new'])} at {secs(ev['t'])}"
-        w = self.stmt(ev["by"]) if ev["by"] != "FIELD" else None
+        w = self.stmt(ev["by"]) if ev["by"] != FIELD else None
         if w:
-            self._write(n, w, json.loads(ev["reads"] or "{}"), ev["t"], depth, remedy)
+            self._write(n, w, json.loads(ev["reads"] or "{}"), (ev["t"], ev["i"]), depth, remedy)
         return n
 
-    def _input(self, n: Node, depth: int, remedy: bool) -> Node:
+    def _latched(self, n: Node, ev: dict, depth: int, remedy: bool, seal: bool = False):
+        """The value is held: explain the event that set it, then what would change it."""
+        n.kind = "latched"
+        n.since = ev["t"]
+        held = "held by its own seal-in" if seal else "held"
+        n.text = f"{held} since {secs(ev['t'])} ({secs(self.now - ev['t'])} ago)"
+        w = self.stmt(ev["by"]) if ev["by"] != FIELD else None
+        if w:
+            self._write(n, w, json.loads(ev["reads"] or "{}"), (ev["t"], ev["i"]), depth, remedy)
+        if not remedy:
+            self._add_remedy(n)
+
+    def _self_held(self, w: dict, path: str, reads: dict, value: Any) -> bool:
+        """A seal-in: the write keeps `value` only because it reads it back (`Run := (Start OR Run) ...`).
+        A counter (`Cnt := Cnt + 1`) or a toggle (`B := NOT B`) reads itself but holds nothing."""
+        if not isinstance(value, bool):
+            return False
+        expr = jload_expr(w["expr"])
+
+        def get(r):
+            return reads[r] if r in reads else self.value_at(r, None)
+        if path not in {r for r, _ in decisive(expr, get)}:
+            return False
+
+        def with_self(v):
+            return lambda r: v if r == path else get(r)
+        return (bool(X.evaluate(expr, with_self(value))) == value
+                and bool(X.evaluate(expr, with_self(not value))) != value)
+
+    def _input(self, n: Node, at: Moment | None, depth: int, remedy: bool) -> Node:
         n.kind = "input"
         ctx = self.context(n.path)
         n.notes = ctx["notes"]
         d = ctx["device"]
-        if n.at is None:
-            ev = self.event_at(n.path, self.now)
+        if at is None:
+            ev = self.event_at(n.path)
             if ev is not None:
                 n.since = ev["t"]
+        role = "remedy" if remedy else "key"
         if d:
             word = KIND_WORD.get(d["kind"], d["kind"])
             n.text = f"{d['name']} {word}: {d['location']}" if d.get("location") else f"{d['name']} {word}"
-            if n.at is not None:
+            if at is not None:
                 now = self.tag(n.path)["value"]
                 n.text += f"; now {fmt(now)}" + (" (still)" if now == n.value else "")
             if d["kind"] == "motor" and d.get("role") == "feedback" and n.value is False:
                 r = self._one("MATCH (:Tag {path: $p})<-[:WIRED_TO {role: 'feedback'}]-(m:Device)"
                               "-[:WIRED_TO {role: 'run'}]->(t:Tag) RETURN t.path AS t", p=n.path)
-                if r and self.value_at(r["t"], n.at) is False:
+                if r and self.value_at(r["t"], at) is False:
                     n.text += "; off because its run output is off"
-                    n.children.append(self.explain(r["t"], n.at, depth + 1, "remedy" if remedy else "key", remedy))
+                    n.children.append(self.explain(r["t"], at, depth + 1, role, remedy))
             if d["kind"] == "safety_relay" and n.value is False:
                 for r in self._q("MATCH (:Tag {path: $p})<-[:WIRED_TO]-(k:Device)-[:FED_BY]->(f:Device)"
                                  "-[:WIRED_TO]->(t:Tag) RETURN f.name AS f, t.path AS t ORDER BY f", p=n.path):
-                    child = self.explain(r["t"], n.at, depth + 1, "remedy" if remedy else "key", remedy)
-                    child.role = ("remedy" if remedy else "key") if child.value is False else "needed"
+                    child = self.explain(r["t"], at, depth + 1, role, remedy)
+                    child.role = role if child.value is False else "needed"
                     n.children.append(child)
         elif not n.text:
             n.text = "not written by the program" if n.io not in ("DI", "AI") else "field input"
         return n
 
-    def _write(self, n: Node, w: dict, reads: dict, child_at: int | None, depth: int, remedy: bool):
+    def _write(self, n: Node, w: dict, reads: dict, child_at: Moment | None, depth: int, remedy: bool):
         expr = jload_expr(w["expr"])
         cond = jload_expr(w.get("cond"))
         n.stmt = {"id": w["id"], "kind": w["kind"], "file": w["file"], "line": w["line"],
@@ -357,38 +409,47 @@ class Tracer:
         def get(r):
             return reads[r] if r in reads else self.value_at(r, child_at)
 
+        def get_cond(r):        # the values the IF saw when it chose the branch
+            return reads[f"?{r}"] if f"?{r}" in reads else get(r)
+
+        cond_at = (child_at[0], reads["?@"]) if child_at is not None and "?@" in reads else child_at
         role = "remedy" if remedy else "key"
         if w["kind"] == "builtin":
             self._builtin(n, w, get, child_at, depth, remedy)
             return
-        items = []
+        items: dict[str, list] = {}           # ref -> [key, moment]
         if cond is not None:
-            items += decisive(cond, get)
+            for r, k in decisive(cond, get_cond):
+                items.setdefault(r, [False, cond_at])[0] |= k
         if expr[0] != "lit":
-            items += decisive(expr, get)
+            for r, k in decisive(expr, get):
+                it = items.setdefault(r, [False, child_at])
+                it[0] |= k
+                it[1] = child_at
             n.passthrough = expr[0] == "ref" and cond is None
-        items = _merge(items)
+        selfref = items.pop(n.path, None) is not None     # a seal-in term explains nothing
+        pairs = [(r, it[0]) for r, it in items.items()]
         waiting_for: set[str] = set()
         if n.tag_role == "wait" and n.value is True:
-            items = [(r, True) for r, _ in items]     # a wait is explained by all its conditions
+            pairs = [(r, True) for r, _ in pairs]     # a wait is explained by all its conditions
             waiting_for = {r for r, neg in X.negated_refs(expr) if neg}
         else:
-            items = self._promote_last_change(items, child_at)
-        for ref, key in items:
+            pairs = self._promote_last_change(pairs, child_at)
+        if selfref and not any(k for _, k in pairs):
+            pairs = [(r, True) for r, _ in pairs]
+        for ref, key in pairs:
             if remedy and not key:
                 continue
-            if key:
-                child = self.explain(ref, child_at, depth + 1, role, remedy)
-            else:
-                child = self._shallow(ref, child_at)
+            at = items[ref][1]
+            child = self.explain(ref, at, depth + 1, role, remedy) if key else self._shallow(ref, at)
             child.waits_for = ref in waiting_for
             n.children.append(child)
 
-    def last_change(self, path: str, at: int | None) -> int:
-        ev = self.event_at(path, self.now if at is None else at)
+    def last_change(self, path: str, at: Moment | None) -> int:
+        ev = self.event_at(path, at)
         return ev["t"] if ev else -1
 
-    def _promote_last_change(self, items: list[tuple[str, bool]], at: int | None) -> list[tuple[str, bool]]:
+    def _promote_last_change(self, items: list[tuple[str, bool]], at: Moment | None) -> list[tuple[str, bool]]:
         """No single term decides (an AND that is TRUE): the term that changed last is what
         made the result change, so follow that one. Among terms that changed at about the
         same time, prefer program logic over sensors (a sensor there is usually the normal
@@ -419,7 +480,7 @@ class Tracer:
             path = e[1]
         return False
 
-    def _shallow(self, path: str, at: int | None) -> Node:
+    def _shallow(self, path: str, at: Moment | None) -> Node:
         """A term that holds but does not decide on its own: show it, don't follow it."""
         n = self._node(path, at, "needed")
         if n.io in ("DI", "AI") or not self.writers(path):
@@ -429,58 +490,118 @@ class Tracer:
                 n.text = f"{d['name']} {KIND_WORD.get(d['kind'], d['kind'])}"
         return n
 
-    def _builtin(self, n: Node, w: dict, get, child_at, depth: int, remedy: bool):
+    def _builtin(self, n: Node, w: dict, get, child_at: Moment | None, depth: int, remedy: bool):
         fb, pin, inst = w["fb"], w["pin"], w["inst"]
         role = "remedy" if remedy else "key"
+
+        def kid(ref: str, key: bool = True):
+            n.children.append(self.explain(ref, child_at, depth + 1, role, remedy) if key
+                              else self._shallow(ref, child_at))
+
         if fb in ("TON", "TP", "TOF") and pin == "Q":
             n.kind = "timer"
-            pt = self.value_at(f"{inst}.PT", child_at)
-            inp = get(f"{inst}.IN")
-            if n.value:
-                if fb == "TOF" and not inp:
-                    n.text = f"{fb} off-delay still running ({secs(pt)})"
+            pt, inp, et = get(f"{inst}.PT"), get(f"{inst}.IN"), get(f"{inst}.ET")
+            IN = f"{inst}.IN"
+            if fb == "TON":
+                if n.value:
+                    n.text = f"TON: IN has been TRUE for {secs(pt)}"
+                    kid(IN)
+                elif inp:
+                    n.text = f"TON timing: {secs(et)} of {secs(pt)}"
+                    n.verdict = "wait"
+                    kid(IN, False)
                 else:
-                    n.text = f"{fb}: IN has been TRUE for {secs(pt)}"
-                n.children.append(self.explain(f"{inst}.IN", child_at, depth + 1, role, remedy))
-            elif inp:
-                et = self.value_at(f"{inst}.ET", child_at)
-                n.text = f"{fb} timing: {secs(et)} of {secs(pt)}"
-                n.children.append(self._shallow(f"{inst}.IN", child_at))
+                    n.text = "TON: IN is FALSE"
+                    kid(IN)
+            elif fb == "TOF":
+                if n.value and inp:
+                    n.text = "TOF: Q follows IN"
+                    kid(IN)
+                elif n.value:
+                    n.text = f"TOF off-delay running: {secs(et)} of {secs(pt)} since IN went FALSE"
+                    kid(IN, False)
+                else:
+                    n.text = f"TOF: IN is FALSE and the {secs(pt)} off-delay has run out"
+                    kid(IN)
             else:
-                n.text = f"{fb}: IN is FALSE"
-                n.children.append(self.explain(f"{inst}.IN", child_at, depth + 1, role, remedy))
+                if n.value:
+                    n.text = f"TP pulse running: {secs(et)} of {secs(pt)}"
+                    kid(IN, False)
+                elif inp:
+                    n.text = f"TP: the {secs(pt)} pulse is over; IN must go FALSE and TRUE again"
+                    n.verdict = "stopped"
+                    kid(IN, False)
+                else:
+                    n.text = "TP: IN is FALSE, no pulse"
+                    kid(IN)
             return
         if fb in ("R_TRIG", "F_TRIG") and pin == "Q":
             n.kind = "edge"
             word = "rising" if fb == "R_TRIG" else "falling"
             n.text = f"{word} edge of CLK" + ("" if n.value else ": no edge this scan")
-            n.children.append(self.explain(f"{inst}.CLK", child_at, depth + 1, role, remedy))
+            kid(f"{inst}.CLK")
             return
-        for ref, key in self._promote_last_change(_merge(decisive(jload_expr(w["expr"]), get)), child_at):
-            n.children.append(self.explain(ref, child_at, depth + 1, role, remedy) if key
-                              else self._shallow(ref, child_at))
+        items = _merge(decisive(jload_expr(w["expr"]), get))
+        selfref = any(r == n.path for r, _ in items)
+        items = self._promote_last_change([(r, k) for r, k in items if r != n.path], child_at)
+        if selfref and not any(k for _, k in items):
+            items = [(r, True) for r, _ in items]
+        for ref, key in items:
+            if not (remedy and not key):
+                kid(ref, key)
 
-    def _add_remedy(self, n: Node, depth: int):
-        """For a latched value: the writes that would change it, and what stops them now."""
+    def _remedy_child(self, n: Node, ref: str, w: dict):
+        if any(c.path == ref and c.role == "remedy" for c in n.children):
+            return
+        child = self.explain(ref, None, 0, "remedy", remedy=True)
+        child.role = "remedy"
+        child.text = (child.text + "; " if child.text else "") + f"must change for {n.short} := {w['expr_st']}"
+        n.children.append(child)
+
+    def _add_remedy(self, n: Node):
+        """For a held value: what would change it. A write whose guard is FALSE and that would
+        write another value needs its guard terms; a seal-in needs a term whose flip drops it."""
+        def get(r):
+            return self.value_at(r, None)
         for w in self.writers(n.path):
-            e = jload_expr(w["expr"])
-            if e[0] == "lit" and e[1] == n.value:
-                continue
+            expr = jload_expr(w["expr"])
             guard = jload_expr(w.get("guard"))
-            if guard is None:
-                continue
+            if guard is not None and not bool(X.evaluate(guard, get)):
+                if X.evaluate(expr, get) == n.value:
+                    continue                      # it would write the same value
+                for ref, key in _merge(decisive(guard, get)):
+                    if key:
+                        self._remedy_child(n, ref, w)
+            elif n.path in X.unique_refs(expr):
+                for ref in X.unique_refs(expr):
+                    v = get(ref)
+                    if ref == n.path or not isinstance(v, bool):
+                        continue
 
-            def get(r):
-                return self.value_at(r, None)
-            if bool(X.evaluate(guard, get)):
+                    def flipped(r, ref=ref, v=v):
+                        return (not v) if r == ref else get(r)
+                    if X.evaluate(expr, flipped) != n.value:
+                        self._remedy_child(n, ref, w)
+
+    def _overrides(self, n: Node, w: dict, depth: int, remedy: bool):
+        """`X := FALSE;` followed by `IF c THEN X := TRUE;`: X is FALSE because c is FALSE."""
+        def get(r):
+            return self.value_at(r, None)
+        lines = []
+        for o in self.writers(n.path):
+            guard = jload_expr(o.get("guard"))
+            if o["seq"] <= w["seq"] or guard is None or bool(X.evaluate(guard, get)):
                 continue
-            for ref, key in _merge(decisive(guard, get)):
-                if key:
-                    child = self.explain(ref, None, 0, "remedy", remedy=True)
-                    child.role = "remedy"
-                    child.text = (child.text + "; " if child.text else "") + \
-                        f"must change for {n.short} := {w['expr_st']}"
-                    n.children.append(child)
+            if X.evaluate(jload_expr(o["expr"]), get) == n.value:
+                continue
+            terms = _merge(decisive(guard, get))
+            keys = [r for r, k in terms if k] or [r for r, _ in terms]
+            lines.append(str(o["line"]))
+            n.text = (f"default value; the write at line {lines[0]} would change it" if len(lines) == 1 else
+                      f"default value; the writes at lines {', '.join(lines)} would change it")
+            for ref in keys:
+                if ref != n.path:
+                    n.children.append(self.explain(ref, None, depth + 1, "remedy" if remedy else "key", remedy))
 
     # --- reading the tree -------------------------------------------------------------
     def _causes(self, root: Node) -> tuple[list[Node], list[str]]:
@@ -507,9 +628,11 @@ class Tracer:
                 if n is not root and all(f[2].path != n.path for f in found):
                     rank = (0 if "fault" in flags else 1 if "safety" in flags else
                             2 if "wait" not in flags else 3 if "waitfor" in flags else 4)
+                    if rank == 2 and n.verdict in ("wait", "stopped"):
+                        rank = 4 if n.verdict == "wait" else 5   # a running timer, a finished pulse
                     found.append((rank, len(found), n, chain))
                     n.verdict = ("fault" if rank == 0 else "safety" if rank == 1 else
-                                 "interlock" if rank == 2 else "wait")
+                                 "interlock" if rank == 2 else "wait" if rank < 5 else "stopped")
                     n.rank = rank
                 return
             for c in keys:
@@ -706,7 +829,8 @@ def render(t: Trace, color: bool = False) -> str:
             what = f"{m.short} must become {fmt(not m.value)}"
         else:
             what = f"{m.short} must change"
-        out.append(lab("To clear" if i == 0 else "") + paint(f"{i + 1}. {what}", "33"))
+        word = "To clear" if t.target.value is False else "To change"
+        out.append(lab(word if i == 0 else "") + paint(f"{i + 1}. {what}", "33"))
     notes, shown = [], set()
     for c in primary:
         for note in c.notes[:1]:

@@ -50,7 +50,10 @@ def parse_note(name: str, text: str) -> dict:
     if m:
         import yaml
         meta, body = yaml.safe_load(m.group(1)) or {}, m.group(2)
-    return {"id": name.rsplit(".", 1)[0], "title": meta.get("title", name), "about": meta.get("about", []),
+    about = meta.get("about") or []
+    if isinstance(about, str):
+        about = [about]
+    return {"id": name.rsplit(".", 1)[0], "title": meta.get("title", name), "about": [str(a) for a in about],
             "text": body.strip(), "file": name}
 
 
@@ -70,12 +73,18 @@ def load(conn, demo: Demo, engine: Engine | None = None, scenario: str | None = 
     values = engine.v if engine else p.initial_values()
     now = engine.t if engine else 0
     seq = {w.id: i for i, w in enumerate(p.writes)}
+    evs = [e for e in engine.events if e.t >= now - events_window_ms] if engine else []
+    # events before this time are not in the graph: a value held since then cannot be explained
+    history_from = (now - events_window_ms if engine and (engine.dropped or len(evs) < len(engine.events))
+                    else 0)
 
     conn.autocommit = False
     try:
         conn.execute("MATCH (n) DETACH DELETE n")
-        conn.execute("CREATE (:Line {name: $name, program: $prog, scenario: $sc, t: $t, title: $title})",
+        conn.execute("CREATE (:Line {name: $name, program: $prog, scenario: $sc, t: $t, title: $title, "
+                     "history_from: $hf})",
                      {"name": plant.line, "prog": ",".join(p.programs), "sc": scenario or "", "t": now,
+                      "hf": max(history_from, 0),
                       "title": (demo.scenarios.get(scenario or "", {}) or {}).get("title", "")})
 
         # program structure
@@ -176,14 +185,14 @@ def load(conn, demo: Demo, engine: Engine | None = None, scenario: str | None = 
         conn.execute("CREATE FULLTEXT INDEX note_text IF NOT EXISTS FOR (n:Note) ON EACH [n.title, n.text]")
 
         # history
-        if engine:
-            evs = [e for e in engine.events if e.t >= now - events_window_ms]
-            rows = [{"i": i, "t": e.t, "tag": e.tag, "old": e.old, "new": e.new, "by": e.by,
-                     "reads": jdump(e.reads)} for i, e in enumerate(evs)]
+        if evs:
+            rows = [{"i": e.i, "t": e.t, "tag": e.tag, "old": e.old, "new": e.new, "by": e.by,
+                     "reads": jdump(e.reads)} for e in evs]
             _batch(conn, "UNWIND $rows AS r MATCH (t:Tag {path: r.tag}) CREATE (e:Event {i: r.i, t: r.t, old: r.old, "
-                         "new: r.new, by: r.by, reads: r.reads})-[:CHANGED]->(t)", rows)
-            _batch(conn, "UNWIND $rows AS r MATCH (e:Event {i: r.i}), (s:Stmt {id: r.by}) CREATE (e)-[:BY]->(s)",
-                   [r for r in rows if r["by"] != FIELD])
+                         "new: r.new, by: r.by, reads: r.reads})-[:CHANGED]->(t)", [r for r in rows if r["by"] == FIELD])
+            _batch(conn, "UNWIND $rows AS r MATCH (t:Tag {path: r.tag}), (s:Stmt {id: r.by}) "
+                         "CREATE (e:Event {i: r.i, t: r.t, old: r.old, new: r.new, by: r.by, reads: r.reads})"
+                         "-[:CHANGED]->(t), (e)-[:BY]->(s)", [r for r in rows if r["by"] != FIELD])
         conn.commit()
     except Exception:
         conn.rollback()

@@ -36,7 +36,8 @@ END_PROGRAM""")
     e.scan(10)
     assert not e.get("P.t.Q") and e.get("P.latch")  # latch holds
     ev = [x for x in e.events if x.tag == "P.latch"]
-    assert len(ev) == 1 and ev[0].new is True and ev[0].reads == {"P.t.Q": True}
+    assert len(ev) == 1 and ev[0].new is True
+    assert ev[0].reads == {"P.t.Q": True, "?P.t.Q": True, "?@": ev[0].i}   # value + what the IF saw
 
 
 def test_tof_and_counter():

@@ -149,7 +149,7 @@ def _binop(op, a, b):
             return 0 if b == 0 else int(a / b)
         return a / b
     if op == "MOD":
-        return 0 if b == 0 else a % b
+        return 0 if b == 0 else a - b * int(a / b)    # IEC: sign of the dividend
     raise ValueError(op)
 
 
