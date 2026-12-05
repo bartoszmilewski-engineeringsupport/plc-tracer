@@ -1,27 +1,23 @@
 name: Web view
+# Publishes web/ to the gh-pages branch; GitHub Pages serves that branch.
 on:
   push:
     branches: [main]
     paths: ["web/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 permissions:
-  contents: read
-  pages: write
-  id-token: write
+  contents: write
 concurrency:
   group: pages
   cancel-in-progress: true
 jobs:
-  deploy:
+  publish:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
         with:
-          path: web
-      - id: deploy
-        uses: actions/deploy-pages@v4
+          fetch-depth: 0
+      - name: Push web/ to gh-pages
+        run: |
+          git subtree split --prefix web -b gh-pages-new
+          git push --force origin gh-pages-new:gh-pages
