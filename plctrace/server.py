@@ -13,10 +13,14 @@ from __future__ import annotations
 import asyncio
 import copy
 import functools
+import itertools
+import math
 import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+
+import relate
 
 from . import graph
 from .sim.run import Demo, Sim, load_demo, play, run_scenario
@@ -48,15 +52,23 @@ its eye, e.g. PE3), eye (force an eye: value true blocked, null normal), air (va
 pallet (value true = the palletiser holds for a pallet change, false = ready), start (press START).
 "at" is seconds from now (default 0)."""
 
-_STRINGS = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`[^`]*`")
+# one pass, so a quote inside a comment or // inside a string cannot hide anything
+_TOKENS = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`[^`]*`|//[^\n]*|/\*.*?(?:\*/|$)", re.S)
 _WRITES = re.compile(r"\b(CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|FOREACH|LOAD|INSERT|FINISH)\b"
-                     r"|\bCALL\s*\{|\bCALL\s+dbms\.", re.I)
+                     r"|\bCALL\b(?!\s+db\.(?:index\.fulltext\.queryNodes|labels|relationshipTypes|propertyKeys)\b)",
+                     re.I)
 MAX_ROWS = 200
+QUERY_TIMEOUT_S = 10
+
+
+def _strip(m: re.Match) -> str:
+    return "''" if m.group(0)[0] in "'\"`" else " "
 
 
 def read_only(query: str) -> bool:
-    """True when a Cypher query has no write clause (string literals are ignored)."""
-    return not _WRITES.search(_STRINGS.sub("''", query))
+    """True when a Cypher query has no write clause and calls only read procedures (string
+    literals and comments are ignored). The cypher tool also rolls every query back."""
+    return not _WRITES.search(_TOKENS.sub(_strip, query))
 
 
 class Session:
@@ -75,7 +87,11 @@ class Session:
             from .cli import DEFAULT_DEMO
             self.demo = load_demo(demo_folder or DEFAULT_DEMO)
             self.conn = graph.connect()
-            self.load(scenario or "normal")
+            try:
+                self.load(scenario or "normal")
+            except BaseException:
+                self.conn.close()
+                raise
 
     def load(self, scenario: str):
         if self.demo is None:
@@ -83,9 +99,9 @@ class Session:
         name = None if scenario in ("", "normal") else scenario
         if name is not None and name not in self.demo.scenarios:
             raise ValueError(f"unknown scenario {scenario!r}; try: normal, {', '.join(self.demo.scenarios)}")
-        self.sim = run_scenario(self.demo, name)
-        graph.load(self.conn, self.demo, self.sim.engine, name)
-        self.scenario = name or "normal"
+        sim = run_scenario(self.demo, name)
+        graph.load(self.conn, self.demo, sim.engine, name)      # one transaction: rolled back on failure
+        self.sim, self.scenario = sim, name or "normal"
 
     def tracer(self) -> Tracer:
         return Tracer(self.conn)
@@ -151,6 +167,27 @@ def open_session(demo: str | Path | None = None, scenario: str | None = None,
     return owner.run(Session, demo, scenario, db), owner
 
 
+_BOOL = {"true": True, "false": False, "1": True, "0": False, "on": True, "off": False}
+
+
+def check_action(a: Any, seconds: float) -> dict:
+    """One what_if action, checked: a known 'do', a finite 'at' inside the run, a real boolean."""
+    if not isinstance(a, dict) or not isinstance(a.get("do"), str):
+        raise ValueError(f"each action needs a 'do': {a!r}")
+    a = dict(a)
+    try:
+        at = float(a.get("at") or 0)
+    except (TypeError, ValueError):
+        raise ValueError(f"'at' must be a number of seconds: {a!r}") from None
+    if not math.isfinite(at) or not 0 <= at <= seconds:
+        raise ValueError(f"'at' must be between 0 and seconds ({seconds}): {a!r}")
+    a["at"] = at
+    v = a.get("value")
+    if isinstance(v, str) and v.strip().lower() in _BOOL:
+        a["value"] = _BOOL[v.strip().lower()]
+    return a
+
+
 def make_server(session: Session, owner: Owner):
     from mcp.server.mcpserver import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
@@ -167,7 +204,7 @@ def make_server(session: Session, owner: Owner):
                 async def wrapper(*args, **kwargs):
                     try:
                         return await owner.arun(fn, *args, **kwargs)
-                    except (ValueError, KeyError) as e:      # a bad name or argument: tell the agent why
+                    except (ValueError, KeyError, TypeError) as e:   # a bad name or argument: say why
                         raise ToolError(str(e.args[0]) if e.args else str(e)) from None
                 return mcp_server.tool(**kw)(wrapper)
             return deco
@@ -281,27 +318,33 @@ def make_server(session: Session, owner: Owner):
     def what_if(actions: list[dict], seconds: float = 5.0, ask: str = "", keep: bool = False) -> dict:
         if S.sim is None or S.demo is None:
             raise ValueError("this server reads a stored graph (--db): there is no simulator")
-        if not 0 < seconds <= 600:
-            raise ValueError("seconds must be between 0 and 600")
-        for a in actions:
-            if not isinstance(a, dict) or "do" not in a:
-                raise ValueError(f"each action needs a 'do': {a!r}")
+        if not 0 < seconds <= 120:
+            raise ValueError("seconds must be between 0 and 120")
+        if len(actions) > 50:
+            raise ValueError("at most 50 actions")
+        actions = [check_action(a, seconds) for a in actions]
+        if ask and S.tracer().resolve(ask) is None:
+            raise ValueError(f"no tag, device or zone called {ask!r}")
         demo = S.demo
         memo = {id(demo): demo, id(demo.program): demo.program, id(demo.plant): demo.plant}
         sim = copy.deepcopy(S.sim, memo)
         play(sim, actions, seconds)
         conn = graph.connect()
-        graph.load(conn, demo, sim.engine, f"{S.scenario} + what_if")
-        out: dict[str, Any] = {"status": status(conn)}
-        if ask:
-            out["why"] = tracer_why(Tracer(conn), ask)
-        if keep:
-            old = S.conn
-            S.sim, S.conn, S.scenario = sim, conn, f"{S.scenario} + what_if"
-            old.close()
-        else:
-            conn.close()
-        return out
+        kept = False
+        try:
+            graph.load(conn, demo, sim.engine, f"{S.scenario} + what_if")
+            out: dict[str, Any] = {"status": status(conn)}
+            if ask:
+                out["why"] = tracer_why(Tracer(conn), ask)
+            if keep:
+                old = S.conn
+                S.sim, S.conn, S.scenario = sim, conn, f"{S.scenario} + what_if"
+                kept = True
+                old.close()
+            return out
+        finally:
+            if not kept:
+                conn.close()
 
     @server.tool()
     def schema() -> dict:
@@ -319,7 +362,15 @@ def make_server(session: Session, owner: Owner):
         200 rows. Example: MATCH (d:Device)-[:WIRED_TO]->(t:Tag {io: 'DI'}) RETURN d.name, t.value"""
         if not read_only(query):
             raise ValueError("only read queries are allowed here")
-        rows = [dict(r) for r in S.conn.execute(query, params or {})]
+        conn = S.conn
+        conn.autocommit, conn.statement_timeout = False, QUERY_TIMEOUT_S
+        try:                                    # rolled back whatever it is, so nothing can stick
+            rows = [dict(r) for r in itertools.islice(conn.execute(query, params or {}), MAX_ROWS + 1)]
+        except relate.Error as e:
+            raise ValueError(str(e)) from None
+        finally:
+            conn.rollback()
+            conn.autocommit, conn.statement_timeout = True, None
         return {"rows": rows[:MAX_ROWS], "truncated": len(rows) > MAX_ROWS}
 
     return mcp_server

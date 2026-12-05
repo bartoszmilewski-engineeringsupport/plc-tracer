@@ -23,6 +23,7 @@ let db = null;
 let index = null;
 let data = null;
 let selected = null;
+let loading = 0;           // the newest scenario load; an older one that finishes late is dropped
 
 function stateOf(dev) {
   const sig = Object.values(dev.signals);
@@ -144,9 +145,12 @@ function runQuery() {
     const ms = (performance.now() - t0).toFixed(1);
     $("query-info").textContent = `${rows.length} row${rows.length === 1 ? "" : "s"} in ${ms} ms`;
     $("query-info").className = "muted";
-    const cols = rows.length ? Object.keys(rows[0]) : [];
+    const cols = rows.columns || (rows.length ? Object.keys(rows[0]) : []);
     const cell = (v) => esc(typeof v === "object" && v !== null ? JSON.stringify(v) : fmt(v));
-    $("result").innerHTML = rows.length
+    if (rows.length > 500) $("query-info").textContent += " (first 500 shown)";
+    if (rows.stats && Object.values(rows.stats).some((n) => typeof n === "number" && n > 0))
+      $("query-info").textContent += ". The graph changed: pick the scenario again to reload it.";
+    $("result").innerHTML = cols.length
       ? `<thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>` +
         rows.slice(0, 500).map((r) => `<tr>${cols.map((c) => `<td>${cell(r[c])}</td>`).join("")}</tr>`).join("") + "</tbody>"
       : "";
@@ -159,13 +163,29 @@ function runQuery() {
 
 async function loadScenario(name, ask) {
   const entry = index.scenarios.find((s) => s.name === name) || index.scenarios[0];
+  const me = ++loading;
   document.querySelectorAll("#scenarios button").forEach((b) =>
     b.setAttribute("aria-pressed", String(b.dataset.name === entry.name)));
   $("db-info").textContent = `Loading ${entry.file}…`;
-  data = await (await fetch(`data/${entry.file}`)).json();
+  $("db-info").className = "muted";
+  let next, fresh;
+  try {
+    const res = await fetch(`data/${entry.file}`);
+    if (!res.ok) throw new Error(`${entry.file}: HTTP ${res.status}`);
+    next = await res.json();
+    if (me !== loading) return;
+    fresh = new RelateDb();
+    var n = loadGraph(fresh, next.graph);
+  } catch (e) {
+    if (fresh) fresh.free();
+    if (me !== loading) return;
+    $("db-info").textContent = `Could not load ${entry.name}: ${e.message}`;
+    $("db-info").className = "err";
+    return;
+  }
   if (db) db.free();
-  db = new RelateDb();
-  const n = loadGraph(db, data.graph);
+  db = fresh;
+  data = next;
   $("db-info").textContent = `Relate WASM, in memory: ${n.nodes} nodes and ${n.rels} relationships loaded in ${n.ms} ms.`;
   $("scenario-text").textContent = entry.name === "normal" ? "Normal running" : entry.title;
   drawLine();
@@ -195,14 +215,16 @@ async function main() {
   $("query").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) runQuery(); });
 
   await init();
-  const fromHash = () => decodeURIComponent(location.hash.slice(1)).split("/");
+  const fromHash = () => {
+    try { return decodeURIComponent(location.hash.slice(1)).split("/"); } catch { return []; }
+  };
+  window.addEventListener("hashchange", () => {        // a link such as #pallet_change/C4
+    const [s, a] = fromHash();
+    if (s && s !== data?.scenario) loadScenario(s, a);
+    else if (a && data) select(a);
+  });
   const [scen, ask] = fromHash();
   await loadScenario(scen || "jam_pe3", ask);
-  window.addEventListener("hashchange", () => {        // a link such as #pallet_change/M4Run
-    const [s, a] = fromHash();
-    if (s && s !== data.scenario) loadScenario(s, a);
-    else if (a) select(a);
-  });
 }
 
 main().catch((e) => {

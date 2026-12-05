@@ -6,7 +6,7 @@ const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export function query(db, q, params) {
   const r = JSON.parse(db.execute(q, params === undefined ? null : JSON.stringify(params)));
   if (r.error) throw new Error(`${r.error}\n${q}`);
-  return r.rows;
+  return Object.assign(r.rows, { columns: r.columns, stats: r.stats });
 }
 
 function safe(name) {

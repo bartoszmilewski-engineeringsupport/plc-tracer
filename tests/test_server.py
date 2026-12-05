@@ -93,6 +93,12 @@ def test_errors_reach_the_agent():
     ("MATCH (n) SET n.x = 1", False),
     ("merge (n:X)", False),
     ("CALL { CREATE (:X) }", False),
+    # a quote inside a comment must not hide a write (review finding)
+    ("MATCH (n:Note) // '\nDETACH DELETE n // '\nRETURN 1", False),
+    ("MATCH (n:Alarm) /* ' */ SET n.text = 'x' /* ' */ RETURN n", False),
+    ("MATCH (n) WHERE n.text = '// not a comment' RETURN n", True),
+    ("MATCH (n) CALL (n) { SET n.x = 1 } RETURN n", False),
+    ("CALL apoc.create.node(['X'], {})", False),
 ])
 def test_read_only(q, ok):
     assert read_only(q) is ok
@@ -110,3 +116,35 @@ def test_stdio_server_starts_and_answers():
             return json.loads(r.content[0].text)
     w = asyncio.run(main())
     assert w["verdict"] == "safety" and w["causes"][0]["tag"] == "Es2Ok"
+
+
+def test_cypher_rolls_back_and_reports_errors(monkeypatch):
+    import plctrace.server as srv
+    async def script(call):
+        monkeypatch.setattr(srv, "read_only", lambda q: True)      # as if the filter missed a write
+        ok, _ = await call("cypher", {"query": "MATCH (n:Note) DETACH DELETE n RETURN 1 AS x"})
+        monkeypatch.undo()
+        ok, r = await call("cypher", {"query": "MATCH (n:Note) RETURN count(n) AS n"})
+        assert ok and r["rows"][0]["n"] > 0                     # rolled back
+        ok, msg = await call("cypher", {"query": "MATCH (n RETURN n"})
+        assert not ok and "syntax error" in msg               # Relate's own message
+        ok, w = await call("why", {"name": "M1"})
+        assert ok                                               # the connection still works
+    calls("jam_pe3", script)
+
+
+def test_what_if_checks_its_input():
+    async def script(call):
+        bad = [
+            ({"actions": [{"do": "press", "target": "S1", "at": 1e7}]}, "'at' must be between"),
+            ({"actions": [{"do": "press", "target": "S1", "at": "soon"}]}, "'at' must be a number"),
+            ({"actions": [{"target": "S1"}]}, "needs a 'do'"),
+            ({"actions": [], "seconds": 1e6}, "seconds must be"),
+            ({"actions": [{"do": "clear_jam", "target": "PE3"}], "ask": "bogus_zz"}, "no tag, device or zone"),
+        ]
+        for args, msg in bad:
+            ok, text = await call("what_if", args)
+            assert not ok and msg in text, (args, text)
+        ok, wi = await call("what_if", {"actions": [{"do": "air", "value": "false"}], "seconds": 2, "ask": "M1"})
+        assert ok and wi["why"]["causes"][0]["tag"] == "AirOk"   # "false" means False, not a truthy string
+    calls("normal", script)
