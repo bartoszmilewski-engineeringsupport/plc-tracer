@@ -1,0 +1,47 @@
+{
+ "line": "Tote line 2",
+ "scenarios": [
+  {
+   "name": "normal",
+   "title": "Normal running",
+   "ask": "",
+   "file": "normal.json"
+  },
+  {
+   "name": "jam_pe3",
+   "title": "A tote jams at the end of C3",
+   "ask": "M1Run",
+   "file": "jam_pe3.json"
+  },
+  {
+   "name": "broken_m4",
+   "title": "Motor M4 does not start (contactor KM4 fails)",
+   "ask": "M2Run",
+   "file": "broken_m4.json"
+  },
+  {
+   "name": "estop_es2",
+   "title": "Someone presses e-stop ES2 at the palletiser fence",
+   "ask": "M3Run",
+   "file": "estop_es2.json"
+  },
+  {
+   "name": "door_open",
+   "title": "The transfer guard door at C3 is opened",
+   "ask": "LampRun",
+   "file": "door_open.json"
+  },
+  {
+   "name": "air_low",
+   "title": "Air pressure drops at the C3 pusher",
+   "ask": "M1Run",
+   "file": "air_low.json"
+  },
+  {
+   "name": "pallet_change",
+   "title": "The palletiser changes a pallet (normal wait, not a fault)",
+   "ask": "M4Run",
+   "file": "pallet_change.json"
+  }
+ ]
+}
