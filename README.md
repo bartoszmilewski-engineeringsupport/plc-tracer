@@ -69,7 +69,7 @@ plctrace scenarios                   # the six fault scenarios
 plctrace why M1Run --scenario jam_pe3
 plctrace why C3 --scenario air_low   # a zone or a device name works too: C3, M3, PE3, ES2
 plctrace why M4 --scenario pallet_change --json
-pytest -q                            # 65 tests
+pytest -q                            # 72 tests
 ```
 
 `--scenario` runs the simulator (start the line, 30 s of normal running, inject the fault), loads the
@@ -190,7 +190,7 @@ that made it and the values that statement read at that moment.
   `*.Waiting: wait`). Causes rank fault, safety, interlock, then wait, so a zone queuing behind a
   palletiser changing pallets is reported as a normal wait.
 
-[docs/DESIGN.md](docs/DESIGN.md) has the details.
+[docs/DESIGN.md](docs/DESIGN.md) has the details; [docs/PROJECT.md](docs/PROJECT.md) explains the whole project from the start.
 
 ## Your own program
 
