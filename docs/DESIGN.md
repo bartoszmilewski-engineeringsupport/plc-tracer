@@ -1,112 +1,102 @@
 # PLC Tracer: design
 
-Hackathon: Relate by Neo4j ("Context, connected"). Deadline Fri 11 Dec 2026, 6 PM PST = Sat 12 Dec 02:00 UK.
-Scoring: Relate use 30, works 25, useful 20, README/setup 15, creativity 10.
+Hackathon: Relate by Neo4j ("Context, connected"). Deadline Fri 11 Dec 2026, 6 PM PST.
 
 ## The problem
 
 A conveyor stops. The HMI says "C1 stopped". The technician opens the PLC program and follows the
-logic by hand: the run command needs the zone enabled, the zone needs the next one running, that one
-has a latched jam fault, the jam came from photo-eye PE5 blocked for 8 s. That takes 10-30 minutes
-with a laptop and the program open, and it needs someone who can read the code.
+logic by hand: the run command needs the zone available, the zone needs the next one available, that
+one has a latched jam fault, the jam came from a photo-eye blocked for 8 s. That takes 10 to 30
+minutes with a laptop and the program open, and it needs someone who can read the code.
 
-PLC Tracer answers "why is C1 stopped?" in one step, walking the program's dependency graph with the
-live values, down to the physical cause and the device to go and look at.
-
-## Inputs
-
-- **IEC 61131-3 Structured Text** (`.st`): PROGRAMs and FUNCTION_BLOCKs, VAR blocks with `AT %IX0.0`
-  addresses and `(* comments *)`, assignments, IF/ELSIF/ELSE, CASE, boolean, compare and arithmetic
-  expressions, standard FBs (TON, TOF, R_TRIG, F_TRIG, SR, RS, CTU). Parsed with a Lark grammar
-  (subset; unknown statements are kept as opaque nodes, not dropped).
-- **Plant file** (`plant.yaml`): zones, devices (motors, eyes, buttons, valves), which I/O address
-  each device is wired to, zone order, location text.
-- **Notes** (`notes/*.md`): maintenance notes per device ("PE5: lens gets dusty, clean and check the
-  reflector"). Full-text indexed in Relate.
-- **Values**: from the built-in simulator (default, no hardware), a JSON snapshot, or (stretch) live
-  Modbus TCP from a real or soft PLC.
-
-## Graph model (Relate)
-
-```
-(:Pou {name, kind})                         PROGRAM / FUNCTION_BLOCK / FUNCTION
-(:Instance {path, type})-[:OF_TYPE]->(:Pou)  C3 : FB_Zone, flattened paths like "Line.C3"
-(:Tag {path, type, addr, io, comment, value})   io = DI | DQ | AI | AQ | MEM | TIMER | LATCH
-(:Stmt {id, pou, line, text, expr, kind})       one assignment / IF branch / FB call
-(:Stmt)-[:WRITES {how}]->(:Tag)                 how = assign | set | reset | fbout
-(:Tag)-[:READ_BY {neg, role}]->(:Stmt)          role = cond | value | reset | input
-(:Tag)-[:FEEDS]->(:Tag)                         derived: direct dependency, for fast path queries
-(:Device {name, kind, location})-[:WIRED_TO]->(:Tag)
-(:Device)-[:IN_ZONE]->(:Zone)-[:NEXT]->(:Zone)
-(:Alarm {code, text})-[:RAISED_BY]->(:Tag)
-(:Note {text})-[:ABOUT]->(:Device)              full-text index on Note.text
-(:Event {t, value})-[:CHANGED]->(:Tag)          transitions recorded by the simulator (first-out)
-```
-
-Program logic, wiring, plant layout, alarms and maintenance know-how live in one graph. The trace
-crosses all of them: tag → statement → tag → ... → input → device → zone → note.
-
-## The tracer: `why(tag)`
-
-1. Read the tag's value and the statements that write it (Cypher, `WRITES`).
-2. Evaluate each statement's expression with the live values and find the **blocking terms**:
-   for `A AND B AND NOT C`, the terms that are false; for an OR, the blockers of every branch.
-3. Recurse on each blocking tag. Stop at a physical input (→ its device, zone, notes), a latch
-   (→ the event that set it and the condition at that time), or a timer (→ its input and elapsed).
-4. Return a blame tree plus a short list of **root causes**, ranked, each with device, location,
-   alarm text and the matching maintenance note.
-
-Example output:
-
-```
-C1 motor (%QX0.0) is OFF
-└─ Line.C1.RunCmd = Line.Running AND C2.Running AND NOT C1.Fault
-   └─ C2.Running is FALSE ← C2.RunCmd needs C3.Running
-      └─ C3.Running is FALSE ← C3.Fault latched at 14:02:11
-         └─ set by C3.JamTimer.Q (PE5 blocked > 8 s while belt moving)
-            └─ ROOT CAUSE: PE5 (%IX1.4) still blocked. Photo-eye at C3 discharge, aisle 2.
-               Note: "PE5 lens gets dusty; clean, check reflector alignment"
-               Fix: clear the tote at PE5, press START to acknowledge.
-```
+A dependency graph alone does not answer it: M1Run depends on 15 inputs, and 14 of them are fine.
+The answer needs the values, at the right moments.
 
 ## Pieces
 
-| Piece | What | Relate use |
-|---|---|---|
-| `plctrace/st` | ST parser → POUs, vars, statements, expressions | |
-| `plctrace/sim` | scan-cycle interpreter for the ST subset, fault injection, event log | |
-| `plctrace/graph` | loader (UNWIND batches) into a Relate store; JSON export for the web | embedded Python, transactions |
-| `plctrace/why` | the tracer | Cypher traversals, full-text search |
-| `plctrace/mcp` | MCP server: `why`, `find`, `inputs_of`, `what_if`, plus Relate's own `relate serve --mcp` for raw Cypher | MCP |
-| `web/` | static page (GitHub Pages): line overview, pick a fault scenario, click a stopped device, see the trace as a graph | WebAssembly |
-| `demo/` | 5-zone conveyor line in ST, plant.yaml, notes, 6 fault scenarios | |
-
-## Demo line
-
-Five belt zones C1→C5 into a palletiser (downstream ready). Each zone is an `FB_Zone` instance:
-motor + feedback, end photo-eye, jam timer, motor-feedback timer, latched fault acknowledged by START.
-Zones start downstream first and each runs only while the next one runs (the interlock chain that
-makes traces deep). Line level: two e-stops in series into a safety relay, guard door switch, air
-pressure switch for the transfer pusher at C3, start/stop buttons. Logic modelled on QNX-PLC's
-conveyor program (own MIT code, disclosed).
-
-Scenarios: jam at PE5, broken M4 (no feedback), e-stop ES2 pressed, guard door open, air pressure
-low (pusher), downstream not ready (normal wait, not a fault: the trace must say so).
-
-## Plan (evenings)
-
-| Day | Work |
+| Piece | What |
 |---|---|
-| Sat 6 | ST grammar + parser + demo program + parser tests |
-| Sun 7 | simulator + fault injection + event log; graph loader |
-| Mon 8 | tracer + CLI (`plctrace why C1.Motor`) + tests over all 6 scenarios |
-| Tue 9 | MCP server, AI assistant demo, notes full-text |
-| Wed 10 | web view on Relate WASM, GitHub Pages |
-| Thu 11 | README, video (≤ 2 min), Devpost; buffer to Sat 02:00 UK |
+| `plctrace/st` | Lark LALR grammar and transformer: POUs, VAR sections, statements, expressions as tuples |
+| `plctrace/program.py` | flattens instances (`Line.C3.Fault`), resolves names, turns every write into a `Write` with its full guard and its own branch condition |
+| `plctrace/sim/engine.py` | scan engine: runs the resolved program, IEC timers, edges, latches, counters; event log |
+| `plctrace/sim/beltline.py`, `run.py` | the conveyor model (totes, eyes, motors, safety circuit) and the scenarios |
+| `plctrace/graph.py` | loads program, plant, notes and events into Relate in one transaction |
+| `plctrace/why.py` | the tracer and the text renderer |
+| `plctrace/server.py` | MCP server |
+| `plctrace/web.py`, `web/` | export for the browser; the page on Relate WASM |
 
-## Rules to keep
+## Writes, guards and conditions
 
-- Public GitHub repo, topic `relate` (+ `relate-neo4j-hackathon`), MIT licence.
-- No KNAPP / AMI / employer material anywhere. Demo program written fresh.
-- Disclose reuse of QNX-PLC logic and AI use in the submission.
-- Judges bring their own API keys: the tracer itself needs no LLM; only the agent demo does.
+Each write gets an id: `inst@line[#n]` for an assignment, `{call}:{pin}` for an FB input,
+`{call}:{FB}.{pin}` for a standard FB output, `{call}:=>{target}` for an FB output assignment.
+
+- `guard`: everything that must hold for the write to run: its IF/ELSIF/CASE branch, the earlier
+  branches being FALSE, and no RETURN before it.
+- `cond`: the branch's own condition without the "earlier branches FALSE" part. The tracer explains a
+  write from `cond` (why this branch ran) and its expression (why this value).
+
+The engine records, for every write that runs, the values its expression and guard read. Inside an
+IF or CASE it also records the values the conditions had when they were decided (`?tag`, plus `?@`,
+the event sequence number at that moment), because the branch body may change them
+(`IF NOT Done THEN Done := TRUE; ...`). For nested IFs the outer values win.
+
+Events record every change of a BOOL or integer tag: time, a global sequence number `i`, old, new, the
+write that made it (or `FIELD` for an input) and the values that write read.
+
+## The tracer
+
+`why(name)` resolves a tag, a device (its run output, contact, eye...) or a zone (its motor's run
+output), then `explain(tag, at)`. `at` is `None` (now) or a moment `(t, i)`: the state just before
+event `i`.
+
+- **Input** (DI/AI or no writers): stop. Attach device, location, zone, active alarms, notes. A motor
+  feedback that is FALSE continues to the motor's run output; a safety relay that is off continues to
+  the devices in its `fed_by`.
+- **Now, written this scan**: take the last write that ran. If its result only holds because it reads
+  the tag itself (a seal-in: the result changes when the self term is flipped), explain the event
+  that last changed the tag instead. Otherwise evaluate `cond` and the expression with the recorded
+  reads and follow the deciding terms (below). A literal default (`X := FALSE;` with a later
+  `IF c THEN X := TRUE`) is explained by the later writes' conditions.
+- **Now, not written this scan**: the value is latched. Explain the event that set it, at that moment.
+  Add the remedy: writes that would write another value and whose guard is FALSE now give their
+  deciding guard terms; for a seal-in, the terms whose flip changes the result.
+- **At a moment**: find the event that set the value before that moment and explain its write with
+  the values it read.
+
+**Deciding terms** (`decisive`): for an AND that is FALSE, the FALSE terms; for an OR that is TRUE,
+the TRUE terms. These are "key" and followed. For an AND that is TRUE (or an OR that is FALSE) every
+term is needed and none decides alone: follow the one that changed last. Among terms that changed
+within 500 ms of each other prefer program logic over sensors, because a sensor there is usually the
+normal consequence (a tote arriving at an eye). A term that equals the tag itself is dropped.
+
+**Timers and edges** get their own wording: TON timing / done / IN FALSE; TOF following IN / off-delay
+running / expired; TP pulse running / over (IN must fall and rise again); R_TRIG / F_TRIG edge.
+
+**Causes**: the leaves of the key branches. A branch whose key children were all explained elsewhere
+is a consequence, not a cause. Each leaf gets a rank from the tags met on the way: under a TRUE
+`fault`-role tag 0 (FAULT), under an open safety device 1 (SAFETY), otherwise 2 (INTERLOCK), under a
+TRUE `wait`-role tag 3 or 4 (WAIT; what the innermost wait waits for ranks first). A timer still
+timing is a wait; a finished TP pulse is "stopped". Causes sort by rank, then longest chain.
+
+**Remedies** are the leaves of the remedy branches. A fault input that is still there (a tote still at
+the eye) goes first.
+
+## Graph model
+
+See the README. Expressions are stored as JSON (`expr`, `guard`, `cond`) and as readable ST
+(`expr_st`, `guard_st`, `cond_st`). The browser export drops the JSON forms and the recorded reads.
+
+## Limits
+
+- No loops, arrays, pointers, methods or OOP extensions; EXIT is rejected.
+- One call per FB instance per scan (a second call is rejected: the writes inside would collide).
+- TIME and REAL values are not in the event history.
+- The graph holds the last 10 minutes of events; a value held since before that says so.
+- Values come from the built-in simulator. A live PLC (Modbus TCP or OPC UA snapshot into the same
+  Tag values and events) is the obvious next step.
+
+## Rules kept
+
+- Public repo, MIT. No employer material: the demo program, plant and notes were written for this
+  project. QNX-PLC logic reuse and AI use are disclosed in the README.
+- The tracer needs no LLM and no API key.
