@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PLC Tracer: why is this output off?</title>
+<meta name="description" content="Ask a PLC program why an output is off. Structured Text in a Relate graph, traced with the live values to the physical cause. Runs in the browser on Relate WASM.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>PLC Tracer</h1>
+    <p>Ask a PLC program why an output is off. The program, the wiring, alarms and maintenance notes are one
+       <a href="https://relatedb.ai">Relate</a> graph; the tracer walks it with the live values to the physical cause.</p>
+  </div>
+  <nav id="scenarios" aria-label="Scenarios"></nav>
+</header>
+
+<main>
+  <section class="line-section">
+    <div class="section-head">
+      <h2 id="line-title">Tote line 2</h2>
+      <p id="scenario-text" class="muted"></p>
+    </div>
+    <div id="line" class="line" aria-label="Conveyor zones"></div>
+    <div id="panel" class="panel" aria-label="Line devices"></div>
+    <div id="alarms" class="alarms" role="status"></div>
+    <p class="hint">Click a conveyor, a motor or any device to ask why it is in that state.</p>
+  </section>
+
+  <div class="columns">
+    <section class="why">
+      <div class="section-head">
+        <h2 id="why-title">Why?</h2>
+        <p class="muted">Traced by <code>plctrace why</code>; the same text the CLI and the MCP server give.</p>
+      </div>
+      <pre id="trace" class="term" tabindex="0"></pre>
+    </section>
+
+    <section class="plain">
+      <div class="section-head">
+        <h2>The plain graph query</h2>
+        <p class="muted">Live in your browser on Relate WASM: every physical input the output depends on.</p>
+      </div>
+      <pre class="cypher-line" id="inputs-query"></pre>
+      <p id="inputs-summary" class="callout"></p>
+      <div class="table-wrap"><table id="inputs" class="grid"></table></div>
+    </section>
+  </div>
+
+  <section class="console">
+    <div class="section-head">
+      <h2>Cypher console</h2>
+      <p class="muted" id="db-info">Loading Relate WASM…</p>
+    </div>
+    <div class="console-bar">
+      <label for="examples">Example</label>
+      <select id="examples"></select>
+      <button id="run" type="button">Run <kbd>Ctrl+Enter</kbd></button>
+    </div>
+    <textarea id="query" spellcheck="false" rows="5" aria-label="Cypher query"></textarea>
+    <p id="query-info" class="muted"></p>
+    <div class="table-wrap"><table id="result" class="grid"></table></div>
+  </section>
+</main>
+
+<footer>
+  <p>PLC Tracer for the Relate by Neo4j hackathon. The line is simulated; the traces come from the Python tracer,
+     the graph queries run here on <code>@relate/relate-wasm</code>. Source:
+     <a href="https://github.com/bartoszmilewski-engineeringsupport/plc-tracer">GitHub</a>. MIT licence.</p>
+</footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

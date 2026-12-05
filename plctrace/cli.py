@@ -100,6 +100,13 @@ def cmd_cypher(args):
     print(json.dumps(rows, indent=2, default=str))
 
 
+def cmd_web(args):
+    from .web import export
+    for s in export(_demo(args), args.out):
+        print(f"  {s['file']:22} {s['title']}")
+    print(f"browser data written to {args.out}")
+
+
 def cmd_mcp(args):
     from .server import main as serve
     serve(args.demo, args.scenario, args.db)
@@ -129,6 +136,9 @@ def main(argv=None):
     p.add_argument("query")
     common(p)
     p.set_defaults(fn=cmd_cypher)
+    p = sub.add_parser("web", help="export every scenario for the browser view (web/)")
+    p.add_argument("--out", default=str(DEFAULT_DEMO.parents[1] / "web" / "data"))
+    p.set_defaults(fn=cmd_web)
     p = sub.add_parser("mcp", help="run the MCP server on stdio (for any MCP client)")
     common(p)
     p.set_defaults(fn=cmd_mcp)

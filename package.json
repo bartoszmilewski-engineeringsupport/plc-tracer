@@ -1,0 +1,12 @@
+{
+  "name": "plc-tracer-web",
+  "private": true,
+  "type": "module",
+  "description": "Browser view of PLC Tracer on Relate WASM; npm is only needed to run the web smoke test",
+  "scripts": {
+    "test:web": "node tests/web_smoke.mjs"
+  },
+  "devDependencies": {
+    "@relate/relate-wasm": "1.5.0"
+  }
+}
