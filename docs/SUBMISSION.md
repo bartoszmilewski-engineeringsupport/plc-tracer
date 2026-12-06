@@ -34,8 +34,9 @@ first), and as a static web page that loads the graph into Relate WASM.
 - A scan engine with IEC timers, edges, latches and counters that logs every change with the values
   the writing statement read, and the values the IF saw when it chose the branch.
 - A simulated five-conveyor line with twelve scenarios, so it runs without hardware.
-- Relate embedded in Python as the only store: one transaction of UNWIND batches per load, indexes,
-  a full-text index over the notes, variable-length paths. The tracer reads everything through Cypher.
+- Relate embedded in Python as the only store: one transaction of UNWIND batches per load, unique
+  keys on tags, statements, devices, alarms and zones, a full-text index over the notes,
+  variable-length paths. The tracer reads everything through Cypher.
 - An MCP server (Python SDK) with `why`, `line_status`, `what_if`, `find`, `writers`, `inputs_of`
   and a read-only `cypher`.
 - A static page on `@relate/relate-wasm`: each scenario's graph is created in the browser and queried
@@ -90,9 +91,38 @@ from PLCopen XML, and support loops and arrays.
 
 python, relate, relate-wasm, cypher, lark, mcp, webassembly, javascript, iec-61131-3
 
+## Relate capabilities used
+
+- Embedded in Python (`relate-db`): the graph of each scenario, in memory or as a directory store
+  (`plctrace load --db`), written in one transaction.
+- Cypher: UNWIND batch loads, variable-length paths (`[:FEEDS*1..40]`), EXISTS subqueries,
+  unique constraints, and a rolled-back transaction for the agent's read-only `cypher` tool.
+- Full-text search over the maintenance notes (`db.index.fulltext.queryNodes`).
+- WebAssembly (`@relate/relate-wasm`): the browser view builds each scenario's graph in the page and
+  runs the same queries live.
+- MCP: the project's own MCP server exposes the Relate graph to AI assistants.
+
+## Third-party tools
+
+Lark (ST grammar), the MCP Python SDK, PyYAML; for testing pytest, Hypothesis, Playwright, Ruff,
+Mypy, Bandit, pip-audit and mutmut. All are used under their own open-source licences.
+
+## Earlier code reused
+
+The demo line's zone logic follows the author's own conveyor program in
+[QNX-PLC](https://github.com/bartoszmilewski-engineeringsupport/qnx-plc) (MIT). Everything else was
+written for this contest, from 5 December 2026.
+
 ## AI tools used
 
-The tracer itself uses no LLM and needs no API key.
+This project was built as a collaboration with Claude Code (Anthropic), an AI coding assistant.
+I brought the idea, the design and the domain knowledge: how conveyor lines stop, how a maintenance
+engineer traces a fault through PLC logic, the scenarios worth testing, and what a useful answer looks
+like on the shop floor. Claude Code wrote much of the code, the tests and the documentation from my
+direction. I reviewed and ran every change, steered the fixes and the quality audit, and decided what
+went in.
+
+The tracer itself uses no LLM at runtime and needs no API key.
 
 ---
 
