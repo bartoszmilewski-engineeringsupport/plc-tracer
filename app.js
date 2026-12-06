@@ -24,6 +24,8 @@ let index = null;
 let data = null;
 let selected = null;
 let loading = 0;           // the newest scenario load; an older one that finishes late is dropped
+let shown = null;          // the scenario on screen (its button stays pressed if another load fails)
+let writeQuery = null;     // the last query that changed the graph: never re-run it on its own
 
 function stateOf(dev) {
   const sig = Object.values(dev.signals);
@@ -148,8 +150,10 @@ function runQuery() {
     const cols = rows.columns || (rows.length ? Object.keys(rows[0]) : []);
     const cell = (v) => esc(typeof v === "object" && v !== null ? JSON.stringify(v) : fmt(v));
     if (rows.length > 500) $("query-info").textContent += " (first 500 shown)";
-    if (rows.stats && Object.values(rows.stats).some((n) => typeof n === "number" && n > 0))
+    if (rows.stats && Object.values(rows.stats).some((n) => typeof n === "number" && n > 0)) {
+      writeQuery = q;
       $("query-info").textContent += ". The graph changed: pick the scenario again to reload it.";
+    }
     $("result").innerHTML = cols.length
       ? `<thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>` +
         rows.slice(0, 500).map((r) => `<tr>${cols.map((c) => `<td>${cell(r[c])}</td>`).join("")}</tr>`).join("") + "</tbody>"
@@ -181,16 +185,25 @@ async function loadScenario(name, ask) {
     if (me !== loading) return;
     $("db-info").textContent = `Could not load ${entry.name}: ${e.message}`;
     $("db-info").className = "err";
+    document.querySelectorAll("#scenarios button").forEach((b) =>
+      b.setAttribute("aria-pressed", String(b.dataset.name === shown)));
     return;
   }
   if (db) db.free();
   db = fresh;
   data = next;
+  shown = entry.name;
   $("db-info").textContent = `Relate WASM, in memory: ${n.nodes} nodes and ${n.rels} relationships loaded in ${n.ms} ms.`;
   $("scenario-text").textContent = entry.name === "normal" ? "Normal running" : entry.title;
   drawLine();
   select(ask && traceFor(ask)[1] ? ask : (data.ask || data.graph.nodes.Zone?.[0]?.name || "C1"));
-  runQuery();
+  if ($("query").value.trim() === writeQuery) {     // a write would undo the reload the user asked for
+    $("query-info").textContent = "Not run again: this query changes the graph. Press Run to run it on this scenario.";
+    $("query-info").className = "muted";
+    $("result").innerHTML = "";
+  } else {
+    runQuery();
+  }
 }
 
 async function main() {
