@@ -1,7 +1,7 @@
 // PLC Tracer browser view. Loads an exported scenario into Relate WASM, draws the line from
 // graph queries, shows the tracer's answer for whatever is clicked, and runs Cypher live.
 import init, { RelateDb } from "https://cdn.jsdelivr.net/npm/@relate/relate-wasm@1.5.0/relate.js";
-import { EXAMPLES, inputsOf, lineStatus, loadGraph, query } from "./graph.js";
+import { EXAMPLES, causeRoute, inputsOf, lineStatus, loadGraph, query } from "./graph.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -117,18 +117,23 @@ function showInputs(path, tr) {
   const rows = inputsOf(db, path);
   const ms = (performance.now() - t0).toFixed(1);
   const cause = tr.causes[0];
-  const hit = rows.some((r) => r.tag === cause?.tag);
+  const route = cause ? causeRoute(db, cause.tag, rows) : "";
   let msg;
   if (!rows.length) {
     msg = `${esc(short)} is a physical input itself: nothing in the program feeds it.`;
   } else if (!cause) {
     msg = `${esc(short)} depends on <b>${rows.length}</b> inputs (${ms} ms). It is ${esc(fmt(tr.tree.value))}, as the logic wants: no cause to find.`;
-  } else if (hit) {
+  } else if (route === "input") {
     msg = `${esc(short)} depends on <b>${rows.length}</b> inputs (${ms} ms). The query cannot say which one matters. ` +
           `The tracer evaluates the logic with the live values and finds one: <b>${esc(cause.tag)}</b>.`;
-  } else {
+  } else if (route === "relay") {
     msg = `${esc(short)} depends on <b>${rows.length}</b> inputs (${ms} ms), and the cause, <b>${esc(cause.tag)}</b>, ` +
           `is not one of them: it acts through the safety relay's wiring, which the tracer follows and the program alone does not show.`;
+  } else if (route === "history") {
+    msg = `${esc(short)} depends on <b>${rows.length}</b> inputs (${ms} ms). The trace stops at <b>${esc(cause.tag)}</b>: ` +
+          `it was latched before the loaded event history starts, so what set it is no longer known.`;
+  } else {
+    msg = `${esc(short)} depends on <b>${rows.length}</b> inputs (${ms} ms). The tracer's cause is <b>${esc(cause.tag)}</b>.`;
   }
   $("inputs-summary").innerHTML = msg;
   $("inputs").innerHTML = rows.length

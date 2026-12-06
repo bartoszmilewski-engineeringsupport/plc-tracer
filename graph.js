@@ -73,6 +73,23 @@ export function inputsOf(db, path) {
     "ORDER BY i.addr", { p: path });
 }
 
+// How the tracer's cause relates to the inputs a FEEDS query finds:
+//   "input"   it is one of them;
+//   "relay"   an e-stop or door: it reaches the program only through the safety relay's wiring;
+//   "history" an internal value with no change in the loaded event history, which starts after
+//             the line started: it was set before the history begins;
+//   "other"   none of these.
+export function causeRoute(db, cause, inputs) {
+  if (inputs.some((i) => i.tag === cause)) return "input";
+  const relay = query(db, "MATCH (:Tag {short: $c})<-[:WIRED_TO]-(:Device)<-[:FED_BY]-(:Device)-[:WIRED_TO]->(k:Tag) " +
+                          "RETURN k.short AS k", { c: cause });
+  if (relay.some((r) => inputs.some((i) => i.tag === r.k))) return "relay";
+  const tag = query(db, "MATCH (t:Tag {short: $c}) MATCH (l:Line) OPTIONAL MATCH (e:Event)-[:CHANGED]->(t) " +
+                        "RETURN t.io AS io, l.history_from AS hf, count(e) AS changes", { c: cause })[0];
+  if (tag && !["DI", "AI"].includes(tag.io) && tag.hf > 0 && tag.changes === 0) return "history";
+  return "other";
+}
+
 export const EXAMPLES = [
   ["Motors and their run outputs",
    "MATCH (d:Device {kind: 'motor'})-[w:WIRED_TO]->(t:Tag)\nRETURN d.name AS motor, w.role AS signal, t.short AS tag, t.value AS value\nORDER BY motor, signal"],
