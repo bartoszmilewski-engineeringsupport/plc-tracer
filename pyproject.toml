@@ -17,16 +17,44 @@ dependencies = [
 
 [project.optional-dependencies]
 mcp = ["mcp>=2.3"]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "pytest-cov>=5", "hypothesis>=6.100"]
+lint = ["ruff>=0.6", "mypy>=1.11", "types-PyYAML"]
+security = ["bandit>=1.7", "pip-audit>=2.7"]
 
 [project.scripts]
 plctrace = "plctrace.cli:main"
 
-[tool.setuptools.packages.find]
-include = ["plctrace*"]
+[tool.setuptools]
+# the demo line stays at demo/ in the repo and is installed as plctrace/demo, so `plctrace why`
+# works after `pip install` too (it used to look for demo/ beside site-packages)
+packages = ["plctrace", "plctrace.sim", "plctrace.st", "plctrace.demo", "plctrace.demo.line", "plctrace.demo.line.notes"]
+package-dir = {"plctrace.demo" = "demo"}
 
 [tool.setuptools.package-data]
 "plctrace.st" = ["*.lark"]
+"plctrace.demo" = ["line/*.st", "line/*.yaml", "line/notes/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["slow: long-running simulations (diagnosis matrix, soak tests)"]
+
+[tool.coverage.run]
+source = ["plctrace"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+
+[tool.ruff]
+target-version = "py310"
+line-length = 125
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "PLE", "UP"]
+ignore = ["B905"]        # the zip() calls pair a list with its own tail on purpose
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+warn_unused_ignores = true

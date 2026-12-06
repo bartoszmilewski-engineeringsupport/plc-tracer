@@ -25,7 +25,9 @@ ANSI = re.compile(r"\033\[([\d;]*)m")
 
 def ansi_html(text: str) -> str:
     """The coloured terminal text as HTML spans (classes a1, a2, a31 ...), escaped."""
-    out, classes, pos = [], [], 0
+    out: list[str] = []
+    classes: list[str] = []
+    pos = 0
     open_span = False
     for m in ANSI.finditer(text):
         out.append(html.escape(text[pos:m.start()]))

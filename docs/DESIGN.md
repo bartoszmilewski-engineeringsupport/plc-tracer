@@ -98,5 +98,5 @@ See the README. Expressions are stored as JSON (`expr`, `guard`, `cond`) and as 
 ## Rules kept
 
 - Public repo, MIT. No employer material: the demo program, plant and notes were written for this
-  project. QNX-PLC logic reuse and AI use are disclosed in the README.
+  project. QNX-PLC logic reuse is disclosed in the README.
 - The tracer needs no LLM and no API key.

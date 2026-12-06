@@ -61,16 +61,16 @@ ref: NAME ("." NAME)*
 
 literal: BOOL_LIT | TIME_LIT | TYPED_LIT | REAL_LIT | INT_LIT | STRING_LIT
 
-EQ_OP: "=" | "<>"
+EQ_OP.2: "=" | "<>"        // priority: else "<>" lexes as REL_OP "<" then ">"
 REL_OP: "<=" | ">=" | "<" | ">"
 ADD_OP: "+" | "-"
 MUL_OP: "*" | "/"
 
 BOOL_LIT.3: /(TRUE|FALSE)\b/i
 TIME_LIT.3: /(T|TIME|LTIME)#[-0-9a-z_.]+/i
-TYPED_LIT.3: /(BOOL|SINT|INT|DINT|LINT|USINT|UINT|UDINT|ULINT|BYTE|WORD|DWORD|LWORD|REAL|LREAL)#[-+0-9a-z_.]+/i
+TYPED_LIT.3: /(BOOL|SINT|INT|DINT|LINT|USINT|UINT|UDINT|ULINT|BYTE|WORD|DWORD|LWORD|REAL|LREAL)#[-+0-9a-z_.#]+/i
 REAL_LIT.2: /[0-9][0-9_]*\.[0-9][0-9_]*([eE][-+]?[0-9]+)?/
-INT_LIT: /16#[0-9a-f_]+/i | /2#[01_]+/ | /[0-9][0-9_]*/
+INT_LIT: /16#[0-9a-f_]+/i | /8#[0-7_]+/ | /2#[01_]+/ | /[0-9][0-9_]*/
 STRING_LIT: /'[^']*'/
 NAME: /[A-Za-z_][A-Za-z0-9_]*/i
 

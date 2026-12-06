@@ -46,3 +46,18 @@ scenarios:
     steps:
       - {at: 0, do: pallet, value: true}
     run_s: 20
+
+  dirty_eye_pe2:
+    title: PE2 photo-eye forced blocked (dirty lens)
+    ask: M1Run
+    steps:
+      - {at: 0, do: eye, target: PE2, value: true}
+    run_s: 12
+
+  double_fault:
+    title: M4 contactor fails while a tote is stuck at C3
+    ask: M1Run
+    steps:
+      - {at: 0, do: break_motor, target: M4}
+      - {at: 0, do: jam, target: C3}
+    run_s: 10

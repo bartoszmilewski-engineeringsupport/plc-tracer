@@ -2,17 +2,106 @@ name: Tests
 on:
   push:
   pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  # the unit, integration, CLI, MCP and property tests on every supported Python (pyproject: >=3.10)
   test:
+    name: pytest (Python ${{ matrix.python }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        include:
+          - os: windows-latest
+            python: "3.12"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v4          # test_web.py runs the WASM smoke test through node
+        with:
+          node-version: 22
+      - run: pip install -e ".[mcp,dev]"
+      - run: npm ci
+      - name: pytest with branch coverage
+        run: pytest -q --cov --cov-report=term --cov-report=xml
+      - uses: actions/upload-artifact@v4
+        if: matrix.python == '3.12' && matrix.os == 'ubuntu-latest'
+        with:
+          name: coverage
+          path: coverage.xml
+
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: pip install -e ".[lint]"
+      - run: ruff check plctrace tests
+      - run: mypy plctrace
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[mcp,security]"
+      - name: bandit (static security checks)
+        run: bandit -r plctrace -q
+      - name: pip-audit (known vulnerabilities in the installed dependencies)
+        run: pip-audit --skip-editable
+
+  # the package as a user gets it: build the wheel, install it in a clean venv, run it outside the checkout
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: pip install build
+      - run: python -m build --wheel
+      - name: install in a clean venv and run from an empty folder
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/venv/bin/plctrace" scenarios
+          "$RUNNER_TEMP/venv/bin/plctrace" why M1Run -s jam_pe3 --no-color | tee why.txt
+          grep -q "Why is M1Run FALSE?" why.txt
+
+  # the browser view: the WASM smoke test and the Playwright tests in Chromium
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5           # Playwright's webServer is python -m http.server
+        with:
+          python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: pip install -e ".[mcp,dev]"
       - run: npm ci
-      - run: pytest -q
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:web
+      - run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/

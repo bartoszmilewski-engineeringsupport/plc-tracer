@@ -42,6 +42,18 @@
    "title": "The palletiser changes a pallet (normal wait, not a fault)",
    "ask": "M4Run",
    "file": "pallet_change.json"
+  },
+  {
+   "name": "dirty_eye_pe2",
+   "title": "PE2 photo-eye forced blocked (dirty lens)",
+   "ask": "M1Run",
+   "file": "dirty_eye_pe2.json"
+  },
+  {
+   "name": "double_fault",
+   "title": "M4 contactor fails while a tote is stuck at C3",
+   "ask": "M1Run",
+   "file": "double_fault.json"
   }
  ]
 }

@@ -51,12 +51,13 @@ It runs three ways, all on the same graph:
 
 ![The web view: the line, the trace for M1Run, and the plain dependency query beside it](docs/web-view.jpg)
 
-No PLC, no LLM and no API key are needed: the demo is a simulated five-conveyor line with six fault
+No PLC, no LLM and no API key are needed: the demo is a simulated five-conveyor line with eight fault
 scenarios.
 
 ## Quick start
 
-Python 3.10 or newer.
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/bartoszmilewski-engineeringsupport/plc-tracer)
+sets everything up and runs the first trace. To run it on your own machine you need Python 3.10 or newer.
 
 ```bash
 git clone https://github.com/bartoszmilewski-engineeringsupport/plc-tracer
@@ -65,11 +66,11 @@ python -m venv .venv
 source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -e ".[mcp,dev]"
 
-plctrace scenarios                   # the six fault scenarios
+plctrace scenarios                   # the eight fault scenarios
 plctrace why M1Run --scenario jam_pe3
 plctrace why C3 --scenario air_low   # a zone or a device name works too: C3, M3, PE3, ES2
 plctrace why M4 --scenario pallet_change --json
-pytest -q                            # 72 tests
+pytest -q                            # 386 tests, 32 known defects as xfails
 ```
 
 `--scenario` runs the simulator (start the line, 30 s of normal running, inject the fault), loads the
@@ -83,6 +84,8 @@ graph into an in-memory Relate database and answers from it. That takes about ha
 | `door_open` | `LampRun` | SAFETY: guard door GD1 open |
 | `air_low` | `M1Run` | INTERLOCK: PS1 air pressure low at the C3 pusher |
 | `pallet_change` | `M4Run` | WAIT: the palletiser is changing a pallet. A normal wait, not a fault |
+| `dirty_eye_pe2` | `M1Run` | FAULT: PE2 reads blocked with no tote there (dirty lens); clean it, press START |
+| `double_fault` | `M1Run` | FAULT: M4 has no feedback; the tote stuck at C3 is a consequence, not the cause |
 
 To keep a graph on disk and query it later without the simulator:
 
@@ -190,7 +193,21 @@ that made it and the values that statement read at that moment.
   `*.Waiting: wait`). Causes rank fault, safety, interlock, then wait, so a zone queuing behind a
   palletiser changing pallets is reported as a normal wait.
 
-[docs/DESIGN.md](docs/DESIGN.md) has the details; [docs/PROJECT.md](docs/PROJECT.md) explains the whole project from the start.
+### Numbers
+
+Measured on a desktop PC (jam_pe3, Python 3.14, Relate 1.5.0):
+
+| Step | Time |
+|---|---|
+| Parse and build the ST program | 67 ms |
+| Simulate start-up, 30 s of running and the fault (500 events) | 0.24 s |
+| Load the graph into Relate (827 nodes, 1,581 relationships, one transaction) | 78 ms |
+| `why("M1Run")` over the graph | 7 ms |
+| The whole CLI command, from process start | 0.65 s |
+| Load a scenario into Relate WASM in the browser | 125-140 ms |
+
+[docs/DESIGN.md](docs/DESIGN.md) has the details; [docs/PROJECT.md](docs/PROJECT.md) explains the whole project from the start;
+[docs/TEST_PLAN.md](docs/TEST_PLAN.md) lists the manual checks.
 
 ## Your own program
 
@@ -200,20 +217,26 @@ tag roles), a `scenarios.yaml` for the simulator and `notes/*.md` with front mat
 conveyor model (`plctrace/sim/beltline.py`) is specific to belt lines; the parser, the scan engine,
 the graph and the tracer are not.
 
-Supported ST: PROGRAM, FUNCTION_BLOCK and FUNCTION with VAR sections and `AT %IX0.0` addresses;
-assignments, IF/ELSIF/ELSE, CASE with ranges, RETURN, FB calls with `:=` and `=>`; BOOL, integer,
-REAL and TIME expressions; TON, TOF, TP, R_TRIG, F_TRIG, SR, RS, CTU, CTD. Not supported: loops,
-arrays, pointers, methods, more than one call of the same FB instance per scan. TIME and REAL values
-are not kept in the history, so a timer's elapsed time in the past shows its current value.
+Supported ST (a tested subset of IEC 61131-3, not full compliance): PROGRAM and FUNCTION_BLOCK with
+VAR sections and `AT %IX0.0` addresses; assignments, IF/ELSIF/ELSE, CASE with ranges, RETURN, FB calls
+with `:=` and `=>`; BOOL, integer, REAL and TIME expressions, typed literals, the conversion
+functions, SEL, MUX, LIMIT, MIN, MAX, ABS; TON, TOF, TP, R_TRIG, F_TRIG, SR, RS, CTU, CTD. Integer
+division truncates toward zero and MOD takes the dividend's sign. A division by zero or a conversion
+out of range is a runtime error: the statement is skipped and the error is shown in the trace with
+its file and line.
+
+Not supported: loops, arrays, pointers, methods, calling a user FUNCTION, more than one call of the
+same FB instance per scan. Values are not typed yet: integers do not wrap at their type's limits and
+REAL is computed as 64-bit. TIME and REAL values are not kept in the history, so a timer's elapsed
+time in the past shows its current value.
 
 ## Built with
 
 Python, [Lark](https://github.com/lark-parser/lark) for the ST grammar, Relate (`relate-db` and
 `@relate/relate-wasm`), the MCP Python SDK. The tracer itself uses no LLM.
 
-**AI use:** built with an AI coding assistant, which wrote most of the code, tests and docs from
-the author's idea and design. The results are checked by the test suite (six fault scenarios, the
-MCP server over stdio, the browser data in Relate WASM) and two code reviews.
+The results are checked by the test suite and CI on Python 3.10 to 3.14: see
+[docs/TEST_PLAN.md](docs/TEST_PLAN.md).
 
 ## Licence
 

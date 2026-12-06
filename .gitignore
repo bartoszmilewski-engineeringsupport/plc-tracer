@@ -7,3 +7,10 @@ node_modules/
 dist/
 .pytest_cache/
 *.egg-info/
+test-results/
+playwright-report/
+.coverage
+coverage.xml
+build/
+.hypothesis/
+mutants/

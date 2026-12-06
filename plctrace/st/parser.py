@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import re
+from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 
 from lark import Lark, Token, Transformer, v_args
-from lark.exceptions import UnexpectedInput
+from lark.exceptions import UnexpectedInput, VisitError
 
+from ..expr import INT_RANGE
 from .model import Assign, Case, Exit, FbCall, If, Pou, Return, Source, Var
 
 _GRAMMAR = Path(__file__).with_name("grammar.lark")
 
 _TIME_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|us|ns|d|h|m|s)", re.I)
-_TIME_MS = {"d": 86_400_000, "h": 3_600_000, "m": 60_000, "s": 1000, "ms": 1, "us": 0.001, "ns": 0.000001}
+_TIME_MS: dict[str, int | Fraction] = {"d": 86_400_000, "h": 3_600_000, "m": 60_000, "s": 1000, "ms": 1,
+            "us": Fraction(1, 1000), "ns": Fraction(1, 1_000_000)}
 _TRAILING_COMMENT = re.compile(r";\s*(?:\(\*(.*?)\*\)|//(.*))\s*$")
 
 
@@ -34,11 +37,11 @@ def parse_time(text: str) -> int:
     body = text.split("#", 1)[1].replace("_", "").lower()
     neg = body.startswith("-")
     body = body.lstrip("+-")
-    total, pos = 0.0, 0
+    total, pos = Fraction(0), 0            # exact: T#1.005s is 1005 ms, not 1004.999...
     for m in _TIME_PART.finditer(body):
         if m.start() != pos:
             raise ValueError(f"bad TIME literal {text!r}")
-        total += float(m.group(1)) * _TIME_MS[m.group(2)]
+        total += Fraction(m.group(1)) * _TIME_MS[m.group(2).lower()]
         pos = m.end()
     if pos != len(body) or not body:
         raise ValueError(f"bad TIME literal {text!r}")
@@ -51,6 +54,8 @@ def _parse_int(text: str) -> int:
         return int(t[3:], 16)
     if t.startswith("2#"):
         return int(t[2:], 2)
+    if t.startswith("8#"):
+        return int(t[2:], 8)
     return int(t)
 
 
@@ -75,17 +80,26 @@ class _Build(Transformer):
         if kind == "REAL_LIT":
             return ("lit", float(s.replace("_", "")), "REAL")
         if kind == "INT_LIT":
-            return ("lit", _parse_int(s), "INT")
+            v = _parse_int(s)
+            if v > INT_RANGE["ULINT"][1]:
+                raise ValueError(f"integer literal {s} is larger than any integer type (ULINT)")
+            return ("lit", v, "INT")
         if kind == "STRING_LIT":
             return ("lit", s[1:-1], "STRING")
         if kind == "TYPED_LIT":
             typ, val = s.split("#", 1)
             typ = typ.upper()
             if typ == "BOOL":
+                if val.upper() not in ("0", "1", "TRUE", "FALSE"):
+                    raise ValueError(f"bad BOOL literal {s!r}")
                 return ("lit", val.upper() in ("1", "TRUE"), "BOOL")
             if typ in ("REAL", "LREAL"):
                 return ("lit", float(val), "REAL")
-            return ("lit", _parse_int(val), "INT")
+            v = _parse_int(val)
+            lo, hi = INT_RANGE.get(typ, INT_RANGE["LINT"])
+            if not lo <= v <= hi:
+                raise ValueError(f"{s} is outside {typ} ({lo}..{hi})")
+            return ("lit", v, "INT")
         raise ValueError(f"unknown literal {s!r}")
 
     def ref(self, ch):
@@ -284,7 +298,16 @@ def parse_text(text: str, file: str = "<string>", source: Source | None = None) 
         tree = _lark().parse(text)
     except UnexpectedInput as e:
         raise StParseError(file, e.line, e.column, str(e).splitlines()[0]) from None
-    for item in _Build(lines).transform(tree):
+    try:
+        items = _Build(lines).transform(tree)
+    except VisitError as e:                 # a bad literal (T#5, INT#abc): report it with its line
+        if not isinstance(e.orig_exc, ValueError):
+            raise
+        meta = getattr(e.obj, "meta", None)
+        line = getattr(e.obj, "line", None) or getattr(meta, "line", None) or 1
+        col = getattr(e.obj, "column", None) or getattr(meta, "column", None) or 1
+        raise StParseError(file, line, col, str(e.orig_exc)) from None
+    for item in items:
         if isinstance(item, Pou):
             item.file = file
             key = item.name.lower()

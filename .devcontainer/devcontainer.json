@@ -1,0 +1,10 @@
+{
+  "name": "PLC Tracer",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "22" }
+  },
+  "postCreateCommand": "pip install -e '.[mcp,dev]' && npm ci && plctrace why M1Run --scenario jam_pe3",
+  "forwardPorts": [8000],
+  "portsAttributes": { "8000": { "label": "web view" } }
+}

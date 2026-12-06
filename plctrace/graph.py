@@ -46,19 +46,35 @@ def jload_expr(s: str | None):
 
 def parse_note(name: str, text: str) -> dict:
     m = _FRONT.match(text)
-    meta, body = ({}, text)
+    meta: dict = {}
+    body = text
     if m:
         import yaml
         meta, body = yaml.safe_load(m.group(1)) or {}, m.group(2)
+        if not isinstance(meta, dict):
+            raise ValueError(f"note {name}: the front matter must be 'key: value' lines, got {type(meta).__name__}")
     about = meta.get("about") or []
     if isinstance(about, str):
         about = [about]
+    if not isinstance(about, list):
+        raise ValueError(f"note {name}: 'about' must be a name or a list of names, got {about!r}")
     return {"id": name.rsplit(".", 1)[0], "title": meta.get("title", name), "about": [str(a) for a in about],
             "text": body.strip(), "file": name}
 
 
-def connect(path: str = ":memory:"):
+def connect(path: str = ":memory:", read_only: bool = False):
+    """Open a graph. A store opened read-only takes no writer lock (other readers can open it too),
+    refuses writes in the engine itself, and is never created when it is missing."""
+    if read_only:
+        try:
+            return relate.connect(path, read_only=True)
+        except relate.Error as e:
+            raise StoreError(f"{path} is not a Relate store ({e}); create it with `plctrace load --db {path}`") from None
     return relate.connect(path)
+
+
+class StoreError(ValueError):
+    """A --db path that cannot be opened as a stored graph."""
 
 
 def _batch(conn, query: str, rows: list, size: int = 2000):
@@ -77,14 +93,20 @@ def load(conn, demo: Demo, engine: Engine | None = None, scenario: str | None = 
     # events before this time are not in the graph: a value held since then cannot be explained
     history_from = (now - events_window_ms if engine and (engine.dropped or len(evs) < len(engine.events))
                     else 0)
+    if engine and engine.dropped:
+        # the engine trimmed its own log: nothing before its oldest kept event is known
+        history_from = max(history_from, engine.events[0].t if engine.events else now)
 
     conn.autocommit = False
     try:
         conn.execute("MATCH (n) DETACH DELETE n")
+        faults = list(engine.faults.values()) if engine else []
         conn.execute("CREATE (:Line {name: $name, program: $prog, scenario: $sc, t: $t, title: $title, "
-                     "history_from: $hf})",
+                     "history_from: $hf, faults: $faults, fault_stmts: $fstmts, fault_active: $fact})",
                      {"name": plant.line, "prog": ",".join(p.programs), "sc": scenario or "", "t": now,
                       "hf": max(history_from, 0),
+                      "faults": [f.text(now) for f in faults], "fstmts": [f.stmt for f in faults],
+                      "fact": [f.last_t == now for f in faults],
                       "title": (demo.scenarios.get(scenario or "", {}) or {}).get("title", "")})
 
         # program structure
@@ -132,7 +154,7 @@ def load(conn, demo: Demo, engine: Engine | None = None, scenario: str | None = 
                [{"id": w.id, "tag": w.tag} for w in p.writes])
         reads, feeds = [], set()
         for w in p.writes:
-            roles = {}
+            roles: dict[tuple[str, str], bool] = {}
             for path, neg in X.negated_refs(w.expr):
                 roles.setdefault((path, "value"), neg)
             if w.guard:
@@ -177,7 +199,9 @@ def load(conn, demo: Demo, engine: Engine | None = None, scenario: str | None = 
         # notes
         notes = [parse_note(n, t) for n, t in demo.notes.items()]
         _batch(conn, "UNWIND $rows AS r CREATE (:Note {id: r.id, title: r.title, text: r.text, file: r.file})", notes)
-        about = [{"n": n["id"], "x": a} for n in notes for a in n["about"]]
+        # names are matched as ST names are: case-insensitively (a note `about: [pe3]` is about PE3)
+        canon = {k.lower(): k for k in [*plant.devices, *(z.name for z in plant.zones), *(a.code for a in plant.alarms)]}
+        about = [{"n": n["id"], "x": canon.get(a.lower(), a)} for n in notes for a in n["about"]]
         _batch(conn, "UNWIND $rows AS r MATCH (n:Note {id: r.n}) "
                      "OPTIONAL MATCH (d:Device {name: r.x}) OPTIONAL MATCH (z:Zone {name: r.x}) "
                      "OPTIONAL MATCH (a:Alarm {code: r.x}) "

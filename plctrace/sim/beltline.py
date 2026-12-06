@@ -50,29 +50,39 @@ class BeltLine:
         self._apply_inputs()
 
     # --- actions ---------------------------------------------------------------
-    def press(self, button: str, ms: int = 300):
-        self.pressed[self.plant.device(button).name] = self.e.t + ms
+    def _device(self, name, kinds: tuple[str, ...], action: str) -> str:
+        """The device an action targets, checked: it exists and is a kind the action can act on."""
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"{action} needs a 'target': one of the {' / '.join(kinds)} devices")
+        d = self.plant.device(name)
+        if d.kind not in kinds:
+            raise ValueError(f"{action} works on a {' or '.join(k.replace('_', ' ') for k in kinds)}, "
+                             f"and {d.name} is a {d.kind.replace('_', ' ')}")
+        return d.name
 
-    def hold(self, device: str, on: bool = True):
+    def press(self, button: str | None, ms: int = 300):
+        self.pressed[self._device(button, ("start_button", "stop_button"), "press")] = self.e.t + ms
+
+    def hold(self, device: str | None, on: bool = True):
         """E-stop pressed / guard door open (on=True), or released / closed."""
-        name = self.plant.device(device).name
+        name = self._device(device, ("estop", "guard_door"), "hold" if on else "release")
         (self.held.add if on else self.held.discard)(name)
 
-    def break_motor(self, motor: str, broken: bool = True):
-        name = self.plant.device(motor).name
+    def break_motor(self, motor: str | None, broken: bool = True):
+        name = self._device(motor, ("motor",), "break_motor")
         (self.broken.add if broken else self.broken.discard)(name)
 
-    def jam(self, zone_or_eye: str):
+    def jam(self, zone_or_eye: str | None):
         self.jam_next.add(self._zone_index(zone_or_eye))
 
-    def clear_jam(self, zone_or_eye: str):
+    def clear_jam(self, zone_or_eye: str | None):
         i = self._zone_index(zone_or_eye)
         self.jam_next.discard(i)
         self.totes[i] = [t for t in self.totes[i] if not t.stuck]
 
-    def eye(self, eye: str, blocked: bool | None):
+    def eye(self, eye: str | None, blocked: bool | None):
         """Force an eye blocked (dirty lens, misaligned) or back to normal (None)."""
-        name = self.plant.device(eye).name
+        name = self._device(eye, ("photo_eye",), "eye")
         if blocked is None:
             self.eye_forced.pop(name, None)
         else:
@@ -84,11 +94,13 @@ class BeltLine:
     def pallet(self, hold: bool):
         self.pallet_hold = hold
 
-    def _zone_index(self, name: str) -> int:
+    def _zone_index(self, name: str | None) -> int:
+        if not isinstance(name, str) or not name:
+            raise ValueError("jam / clear_jam needs a 'target': a zone (C3), its eye (PE3) or its motor (M3)")
         for i, z in enumerate(self.zones):
             if name.lower() in (z.name.lower(), z.eye.name.lower(), z.motor.name.lower()):
                 return i
-        raise KeyError(name)
+        raise ValueError(f"no zone, eye or motor called {name!r}")
 
     # --- simulation ------------------------------------------------------------
     def tick(self, dt_ms: int):
@@ -152,7 +164,9 @@ class BeltLine:
                             continue
                     elif self._pallet_ready():
                         self.delivered += 1
-                        self.pallet_busy_until = self.e.t + int(self.plant.downstream.extra["cycle_s"] * 1000)
+                        ds = self.plant.downstream           # optional in plant.yaml: no machine, no busy time
+                        cycle_s = float(ds.extra.get("cycle_s", 0)) if ds else 0.0
+                        self.pallet_busy_until = self.e.t + int(cycle_s * 1000)
                         continue
                     f = L
                 if limit is not None and f > limit:

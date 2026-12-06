@@ -137,9 +137,9 @@ conveyors away, through two function block instances, a timer and a latch, in ab
 
 | Part | File(s) | What it does |
 |---|---|---|
-| ST parser | `plctrace/st/` | A Lark (LALR) grammar for a practical subset of Structured Text: PROGRAM, FUNCTION_BLOCK, FUNCTION, VAR sections with `AT %IX` addresses, assignments, IF/ELSIF/ELSE, CASE, RETURN, FB calls. Turns source into a syntax tree. |
+| ST parser | `plctrace/st/` | A Lark (LALR) grammar for a practical subset of Structured Text: PROGRAM, FUNCTION_BLOCK, VAR sections with `AT %IX` addresses, assignments, IF/ELSIF/ELSE, CASE, RETURN, FB calls, typed literals (`INT#5`, `WORD#16#FF`, `8#17`, `T#1m30s`). Turns source into a syntax tree, and reports errors with their file and line. |
 | Program model | `plctrace/program.py` | Flattens instances into paths (`Line.C3.Fault`), resolves every name, and turns every write into a `Write` with its expression, its **guard** (everything that must be true for it to run) and its own branch **condition**. |
-| Expressions | `plctrace/expr.py` | Evaluates BOOL, integer, REAL and TIME expressions, and finds the **deciding terms** of an expression. |
+| Expressions | `plctrace/expr.py` | Evaluates BOOL, integer, REAL and TIME expressions with IEC rules (integer division truncates toward zero, MOD takes the dividend's sign, AND/OR/XOR on integers are bitwise), and finds the **deciding terms** of an expression. Division by zero and out-of-range conversions are errors, never a silent value. |
 | Scan engine | `plctrace/sim/engine.py` | Runs the program scan by scan like a PLC, with IEC timers and function blocks (TON, TOF, TP, R_TRIG, F_TRIG, SR, RS, CTU, CTD). Logs every change of a BOOL or integer tag as an **event**, with the values the writing statement read. |
 | Conveyor simulator | `plctrace/sim/beltline.py`, `run.py` | A physical model of the demo line: totes moving on belts, photo-eyes, motor contactors with feedback, the safety relay, air pressure, the palletiser. Scenarios inject faults (a jam, a broken motor, an e-stop...). |
 | Graph loader | `plctrace/graph.py` | Writes the program, plant, alarms, notes and events into Relate in one transaction, with indexes and a full-text index on the notes. |
@@ -148,7 +148,7 @@ conveyors away, through two function block instances, a timer and a latch, in ab
 | MCP server | `plctrace/server.py` | Lets an AI assistant ask the line questions through tools. |
 | Web export + page | `plctrace/web.py`, `web/` | Exports each scenario to JSON; a static page loads it into Relate WASM in the browser. |
 | Demo | `demo/line/` | The ST program, `plant.yaml`, `scenarios.yaml` and six maintenance notes. |
-| Tests | `tests/` | 72 pytest tests plus a Node smoke test of the browser data. |
+| Tests | `tests/` | 386 pytest tests (plus 32 known open defects kept as strict xfails), a Node smoke test of the browser data, and 5 Playwright browser tests. |
 
 ---
 
@@ -178,6 +178,11 @@ more. Every change of a tag is logged as an event: time, a global **sequence num
 value, the statement that made it, and the values that statement read. Inside an IF, the engine also
 records what the IF's condition was **when the branch was chosen**, because the branch body may change
 it (`IF NOT Done THEN Done := TRUE; ...`).
+
+A statement that fails at run time (a division by zero, a conversion out of range, a REAL overflow)
+is handled the way a PLC does it: that statement is skipped and writes nothing, the rest of the scan
+runs, and a **runtime error** is recorded with its file and line. The trace then shows the error and
+gives the verdict ERROR, and the MCP `line_status` tool lists it.
 
 ### Step 3: build the graph
 
@@ -264,6 +269,8 @@ the door go through safety relay K1.
 | `door_open` | `LampRun` | the guard door at C3 is opened | SAFETY: GD1 open |
 | `air_low` | `M1Run` | air pressure drops at the C3 pusher | INTERLOCK: PS1 low |
 | `pallet_change` | `M4Run` | the palletiser changes a pallet | WAIT: normal, not a fault |
+| `dirty_eye_pe2` | `M1Run` | PE2's lens is dirty: it reads blocked with no tote there | FAULT: PE2 blocked, latched jam; clean PE2, press START |
+| `double_fault` | `M1Run` | contactor KM4 fails while a tote is stuck at C3 | FAULT: M4 feedback missing. C3 stopped first, so its jam never latched |
 
 The `estop_es2` and `door_open` cases matter: ES2 and GD1 are **not** inputs of the program logic at
 all. They act through the safety relay's wiring. A query over the program alone never finds them; the
@@ -351,16 +358,24 @@ A "demo folder" holds:
 `plctrace --demo path/to/folder why ...` uses it. The parser, scan engine, graph and tracer are
 general; only the simulator's physical model (`beltline.py`) is specific to belt conveyors.
 
-**Supported ST:** PROGRAM, FUNCTION_BLOCK, FUNCTION, VAR sections, `AT` addresses, assignments,
-IF/ELSIF/ELSE, CASE with ranges, RETURN, FB calls with `:=` and `=>`, BOOL/integer/REAL/TIME
-expressions, TON, TOF, TP, R_TRIG, F_TRIG, SR, RS, CTU, CTD.
+**Supported ST:** PROGRAM, FUNCTION_BLOCK, VAR sections (including VAR_IN_OUT, VAR_TEMP and
+CONSTANT), `AT` addresses, assignments, IF/ELSIF/ELSE, CASE with ranges and lists, RETURN, FB calls
+with `:=` and `=>`, BOOL/integer/REAL/TIME expressions, typed literals, the conversion functions
+(`INT_TO_REAL`, `REAL_TO_INT`, `TRUNC` ...), SEL, MUX, LIMIT, MIN, MAX, ABS, and TON, TOF, TP, R_TRIG,
+F_TRIG, SR, RS, CTU, CTD. This is a tested subset of IEC 61131-3, not a claim of full compliance.
 
 ---
 
 ## 11. Limits
 
 - No loops, arrays, pointers, methods or OOP extensions; EXIT is rejected.
+- A user FUNCTION can be declared but not called yet.
+- Values are not typed yet: integer arithmetic does not wrap at the type's limits (`INT` 32767 + 1
+  gives 32768, not -32768), and REAL is computed as 64-bit, like LREAL.
 - One call per FB instance per scan.
+- When two things stop a motor at once, the trace ranks them and shows the top one; the second one
+  shows up once the first is fixed. In some cases the ranking blames a start or ready signal instead
+  of the fault behind it.
 - TIME and REAL values are not kept in the history (a timer's past elapsed time shows its current
   value).
 - The graph holds the last 10 minutes of events; a value held since before that says so.
@@ -383,14 +398,26 @@ expressions, TON, TOF, TP, R_TRIG, F_TRIG, SR, RS, CTU, CTD.
 ## 13. How it was built and tested
 
 - Python 3.10+, Lark for the grammar, `relate-db` and `@relate/relate-wasm`, the MCP Python SDK.
-- **72 pytest tests**: parser, program model, engine, all six scenarios end to end, 19 tricky tracer
-  cases found in code review (seal-ins, nested IFs, RETURN guards, counters, TOF/TP), the MCP server
-  in-process and over stdio, the read-only guard, and the web export. A Node smoke test loads every
-  exported scenario into Relate WASM and runs the page's own queries.
-- Two code reviews and a security review; their findings are fixed and covered by tests.
-- GitHub Actions runs the tests on every push and deploys the web view to GitHub Pages.
-- **AI use:** built with an AI coding assistant, which wrote most of the code, tests and docs from
-  the author's idea and design. The tracer itself uses no LLM and needs no API key.
+- **386 pytest tests**: parser, program model, engine, all the scenarios end to end, tricky tracer
+  cases (seal-ins, nested IFs, RETURN guards, counters, TOF/TP), the MCP server in-process and over
+  stdio, the read-only guard, the CLI, packaging, and the web export. A Node smoke test loads every
+  exported scenario into Relate WASM and runs the page's own queries; 5 Playwright tests drive the
+  page in Chromium.
+- **Arithmetic and the IEC subset**: integer division and MOD with every sign, large LINT values,
+  REAL precision and overflow, Boolean and bitwise logic, operator precedence, comparisons, every
+  conversion with values outside the destination range, invalid function arguments, division by
+  zero, CASE, and the standard FBs against the bodies in the standard. Hypothesis checks properties
+  such as `(a / b) * b + a MOD b = a` over the full 64-bit range.
+- **An independent quality audit** (December 2026): every confirmed defect got a failing test first,
+  then the fix. Defects that need a design decision (typed values, cause ranking, user FUNCTION
+  calls) are kept as strict xfails, so the suite fails if one changes without notice.
+- **Tooling**: Ruff and Mypy are clean, Bandit finds no issues, pip-audit finds no known
+  vulnerabilities. Branch coverage is 92%. Mutation testing of `expr.py` with mutmut killed 363 of
+  522 mutants with the arithmetic tests alone.
+- **CI** (GitHub Actions) runs on every push: pytest with coverage on Python 3.10 to 3.14 and on
+  Windows, lint and type checks, the security scans, a wheel installed in a clean venv, and the
+  browser tests. A second workflow deploys the web view to GitHub Pages.
+- The tracer itself uses no LLM and needs no API key.
 
 Built for the **Relate by Neo4j hackathon** ("Context, connected"), December 2026. MIT licence.
 

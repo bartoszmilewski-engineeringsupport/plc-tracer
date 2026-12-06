@@ -88,6 +88,7 @@ class Tag:
     init: Any = None
     line: int = 0
     file: str = ""
+    constant: bool = False  # VAR CONSTANT: the program may not write it
 
 
 @dataclass
@@ -262,6 +263,8 @@ class _Builder:
     def add_var(self, v: Var, owner: str, pou: Pou | None):
         path = f"{owner}.{v.name}" if owner else v.name
         where = f"{pou.file if pou else 'globals'}:{v.line}"
+        if path.lower() in self.p._lower:     # ST names are case-insensitive
+            raise ProgramError(f"{where}: {v.name} is declared twice")
         typ = v.type
         if typ.upper() in BUILTINS:
             fb = typ.upper()
@@ -269,6 +272,10 @@ class _Builder:
             self.p._lower[path.lower()] = path
             init = v.init if isinstance(v.init, dict) else {}
             spec = BUILTINS[fb]
+            pins = {p.upper() for kind in ("in", "out", "hid") for p in spec[kind]}
+            for k in init:
+                if k.upper() not in pins:
+                    raise ProgramError(f"{where}: {fb} has no member {k}")
             for kind in ("in", "out", "hid"):
                 for pin, ptyp in spec[kind].items():
                     val = None
@@ -288,27 +295,36 @@ class _Builder:
                     member = self.p.find(f"{path}.{k}")
                     if member is None:
                         raise ProgramError(f"{where}: {typ} has no member {k}")
+                    if member not in self.p.tags:
+                        raise ProgramError(f"{where}: {typ}.{k} is a FB instance, not a value to initialise")
                     self.p.tags[member].init = _const(e, where)
             return
         if v.init is not None and isinstance(v.init, dict):
             raise ProgramError(f"{where}: structure initialiser on {typ}, which is not a FB")
         self.add_tag(Tag(path, v.name, typ, v.section, _io_class(v), owner, pou.name if pou else "",
-                         v.addr, v.comment, _const(v.init, where), v.line, pou.file if pou else ""))
+                         v.addr, v.comment, _const(v.init, where), v.line, pou.file if pou else "",
+                         constant=(v.qualifier or "").upper() == "CONSTANT"))
+
+    def _pou(self, name: str) -> Pou:
+        pou = self.s.pou(name)
+        if pou is None:                   # instantiate() only makes instances of known POUs
+            raise ProgramError(f"no POU {name}")
+        return pou
 
     # name resolution
     def resolve(self, names: tuple[str, ...], pou: Pou, inst: str, line: int) -> str:
         first = names[0]
         v = pou.var(first)
+        base: str | None = None
         if v is not None and v.section != "VAR_EXTERNAL":
             base = f"{inst}.{v.name}"
         else:
-            base = None
             for g in self.s.globals:
                 if g.name.lower() == first.lower():
                     base = g.name
             if base is None:
                 raise ProgramError(f"{pou.file}:{line}: unknown variable {'.'.join(names)} in {pou.name}")
-        path = ".".join((base,) + tuple(names[1:]))
+        path = ".".join((base, *names[1:]))
         hit = self.p._lower.get(path.lower())
         if hit is None:
             raise ProgramError(f"{pou.file}:{line}: unknown variable {'.'.join(names)} in {pou.name}")
@@ -317,7 +333,10 @@ class _Builder:
     def rexpr(self, e, pou: Pou, inst: str, line: int):
         k = e[0]
         if k == "ref":
-            return ("ref", self.resolve(e[1], pou, inst, line))
+            path = self.resolve(e[1], pou, inst, line)
+            if path not in self.p.tags:
+                raise ProgramError(f"{pou.file}:{line}: {'.'.join(e[1])} is a FB instance, not a value")
+            return ("ref", path)
         if k in ("not", "neg"):
             return (k, self.rexpr(e[1], pou, inst, line))
         if k == "bin":
@@ -325,11 +344,41 @@ class _Builder:
         if k == "call":
             if e[1] not in X.FUNCTIONS:
                 raise ProgramError(f"{pou.file}:{line}: function {e[1]} is not supported")
+            least, most = X.ARITY[e[1]]
+            n = len(e[2])
+            if n < least or (most is not None and n > most):
+                want = f"{least}" if least == most else f"at least {least}" if most is None else f"{least}-{most}"
+                raise ProgramError(f"{pou.file}:{line}: {e[1]} takes {want} arguments, not {n}")
+            k0 = e[2][0]
+            if e[1] == "MUX" and k0[0] == "lit" and not 0 <= k0[1] < n - 1:
+                raise ProgramError(f"{pou.file}:{line}: MUX selector {k0[1]} is out of range 0..{n - 2}")
             return ("call", e[1], tuple(self.rexpr(a, pou, inst, line) for a in e[2]))
         return e
 
+    def _pin_dir(self, ins: Instance, path: str) -> str:
+        """'in', 'out' or '' (internal) for a member of a FB instance, as seen by its caller."""
+        t = self.p.tags.get(path)
+        if t is None or t.owner != ins.path:
+            return ""
+        if ins.builtin:
+            spec = BUILTINS[ins.type]
+            return "in" if t.name in spec["in"] else "out" if t.name in spec["out"] else ""
+        return {"VAR_INPUT": "in", "VAR_IN_OUT": "in", "VAR_OUTPUT": "out"}.get(t.section, "")
+
+    def _unwritable(self, path: str, inst: str) -> str:
+        """Why the code of instance `inst` may not assign `path` ('' when it may)."""
+        t = self.p.tags[path]
+        if t.constant:
+            return "it is a CONSTANT"
+        ins = self.p.instances.get(t.owner) if t.owner else None
+        if ins is None or t.owner == inst:
+            return ""
+        if self._pin_dir(ins, path) != "in":     # from outside, only a FB's inputs may be set
+            return f"it is not an input of {ins.type}"
+        return ""
+
     def compile(self, body, pou: Pou, inst: str, ids: dict) -> list:
-        out = []
+        out: list = []
         for st in body:
             sid = f"{inst}@{st.line}"
             ids[sid] = ids.get(sid, 0) + 1
@@ -339,22 +388,32 @@ class _Builder:
                 tag = self.resolve(st.target, pou, inst, st.line)
                 if tag not in self.p.tags:
                     raise ProgramError(f"{pou.file}:{st.line}: cannot assign to {'.'.join(st.target)}")
+                why_not = self._unwritable(tag, inst)
+                if why_not:
+                    raise ProgramError(f"{pou.file}:{st.line}: cannot assign to {'.'.join(st.target)}: {why_not}")
                 out.append(RAssign(sid, tag, self.rexpr(st.expr, pou, inst, st.line), st.line))
             elif isinstance(st, FbCall):
                 ipath = self.resolve(st.target, pou, inst, st.line)
                 ins = self.p.instances.get(ipath)
                 if ins is None:
                     raise ProgramError(f"{pou.file}:{st.line}: {'.'.join(st.target)} is not a FB instance")
-                inputs = []
+                inputs, in_out = [], []
                 for pin, e in st.inputs:
                     pp = self.p._lower.get(f"{ipath}.{pin}".lower())
-                    if pp is None:
+                    if pp is None or self._pin_dir(ins, pp) != "in":
                         raise ProgramError(f"{pou.file}:{st.line}: {ins.type} has no input {pin}")
-                    inputs.append((pp, self.rexpr(e, pou, inst, st.line)))
-                outputs = []
+                    re = self.rexpr(e, pou, inst, st.line)
+                    inputs.append((pp, re))
+                    if self.p.tags[pp].section == "VAR_IN_OUT":
+                        # passed by reference: the FB's value is copied back to the variable after the call
+                        if not (isinstance(re, tuple) and re[0] == "ref" and re[1] in self.p.tags):
+                            raise ProgramError(f"{pou.file}:{st.line}: VAR_IN_OUT {pin} of {ins.type} "
+                                               "needs a variable, not an expression")
+                        in_out.append((re[1], pp))
+                outputs = in_out
                 for pin, target in st.outputs:
                     pp = self.p._lower.get(f"{ipath}.{pin}".lower())
-                    if pp is None:
+                    if pp is None or self._pin_dir(ins, pp) != "out":
                         raise ProgramError(f"{pou.file}:{st.line}: {ins.type} has no output {pin}")
                     outputs.append((self.resolve(target, pou, inst, st.line), pp))
                 out.append(RCall(sid, ipath, ins.type, ins.builtin, inputs, outputs, st.line, st.end_line))
@@ -420,7 +479,7 @@ class _Builder:
 
     def walk(self, body, guard, inst: str, cond=None):
         ins = self.p.instances[inst]
-        pou = self.s.pou(ins.type)
+        pou = self._pou(ins.type)
         text = lambda a, b: self.s.text(pou, a, b)  # noqa: E731
         for st in body:
             self._walk_stmt(st, guard, inst, cond, pou, text)
@@ -435,7 +494,7 @@ class _Builder:
             self.p.writes.append(Write(st.id, st.tag, st.expr, guard, "assign", inst, pou.name,
                                        st.line, st.line, pou.file, text(st.line, st.line), cond=cond))
         elif isinstance(st, RIf):
-            prior = []
+            prior: list = []
             for c, b in st.branches:
                 self.walk(b, X.AND(guard, *[X.NOT(x) for x in prior], c), inst, X.AND(cond, c))
                 prior.append(c)
@@ -490,7 +549,8 @@ class _Builder:
             self.p.programs.append(pou.name)
         for path, ins in list(self.p.instances.items()):
             if not ins.builtin:
-                self.p.bodies[path] = self.compile(self.s.pou(ins.type).body, self.s.pou(ins.type), path, {})
+                pou = self._pou(ins.type)
+                self.p.bodies[path] = self.compile(pou.body, pou, path, {})
         for prog in self.p.programs:
             self.walk(self.p.bodies[prog], None, prog)
         return self.p

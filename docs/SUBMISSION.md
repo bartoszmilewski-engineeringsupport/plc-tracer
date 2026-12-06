@@ -33,13 +33,30 @@ first), and as a static web page that loads the graph into Relate WASM.
   paths and every write gets its full guard and its own branch condition.
 - A scan engine with IEC timers, edges, latches and counters that logs every change with the values
   the writing statement read, and the values the IF saw when it chose the branch.
-- A simulated five-conveyor line with six fault scenarios, so it runs without hardware.
+- A simulated five-conveyor line with eight fault scenarios, so it runs without hardware.
 - Relate embedded in Python as the only store: one transaction of UNWIND batches per load, indexes,
   a full-text index over the notes, variable-length paths. The tracer reads everything through Cypher.
 - An MCP server (Python SDK) with `why`, `line_status`, `what_if`, `find`, `writers`, `inputs_of`
   and a read-only `cypher`.
 - A static page on `@relate/relate-wasm`: each scenario's graph is created in the browser and queried
   live, beside the tracer's answer.
+
+## Letting an agent query the graph safely
+
+The MCP server gives the agent a `cypher` tool, so the read-only guarantee is built in layers:
+
+1. String literals and comments are stripped in one pass, so a quote inside a comment cannot hide
+   anything.
+2. Write clauses (CREATE, MERGE, SET, DELETE, REMOVE, DROP, FOREACH, LOAD...) are refused, and CALL
+   is allowed only for read procedures such as the full-text search.
+3. Whatever passes runs in a transaction that is always rolled back, so even a write the filter
+   misses cannot stick.
+4. Each query times out after 10 s, and at most 200 rows come back.
+5. Every tool runs on one owner thread, because Relate connections are tied to their thread.
+
+`what_if` never touches the loaded line: it plays the actions on a copy of the simulator, checks
+each action (the device kind, a finite time inside the run) and closes its own connection on every
+path.
 
 ## Challenges
 
@@ -54,7 +71,8 @@ first), and as a static web page that loads the graph into Relate WASM.
 
 ## Accomplishments
 
-- All six scenarios give the right verdict and root cause, and the right steps to clear them.
+- All eight scenarios give the right verdict and root cause, and the right steps to clear them,
+  including a dirty photo-eye (a cause no line of the program names) and two faults at once.
 - A plain dependency query says M1Run depends on 15 inputs. The tracer names one.
 - The same graph serves a terminal, an AI agent and a browser.
 
@@ -74,7 +92,6 @@ python, relate, relate-wasm, cypher, lark, mcp, webassembly, javascript, iec-611
 
 ## AI tools used
 
-An AI coding assistant wrote most of the code, tests and docs from the author's idea and design.
 The tracer itself uses no LLM and needs no API key.
 
 ---

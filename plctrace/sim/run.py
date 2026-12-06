@@ -33,6 +33,8 @@ def load_demo(folder: str | Path) -> Demo:
     if not sts:
         raise FileNotFoundError(f"no .st files in {folder}")
     program = build(parse_files(sts))
+    if not (folder / "plant.yaml").exists():
+        raise FileNotFoundError(f"no plant.yaml in {folder}: it maps devices to tags (see demo/line/plant.yaml)")
     plant = load_plant(folder / "plant.yaml", program)
     demo = Demo(folder, program, plant)
     sc = folder / "scenarios.yaml"
@@ -44,6 +46,17 @@ def load_demo(folder: str | Path) -> Demo:
     if notes.is_dir():
         demo.notes = {p.name: p.read_text(encoding="utf-8") for p in sorted(notes.glob("*.md"))}
     return demo
+
+
+def _flag(act: str, value, default: bool | None = None) -> bool:
+    """An action's true/false value. Strings are refused: bool("false") would be True."""
+    if value is None and default is not None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    raise ValueError(f"{act} needs value true or false, not {value!r}")
 
 
 class Sim:
@@ -70,21 +83,21 @@ class Sim:
         if act == "press":
             b.press(target)
         elif act == "hold":
-            b.hold(target, True if value is None else bool(value))
+            b.hold(target, _flag(act, value, True))
         elif act == "release":
             b.hold(target, False)
         elif act == "break_motor":
-            b.break_motor(target, True if value is None else bool(value))
+            b.break_motor(target, _flag(act, value, True))
         elif act == "jam":
             b.jam(target)
         elif act == "clear_jam":
             b.clear_jam(target)
         elif act == "eye":
-            b.eye(target, value)
+            b.eye(target, None if value is None else _flag(act, value))
         elif act == "air":
-            b.air(bool(value))
+            b.air(_flag(act, value))
         elif act == "pallet":
-            b.pallet(bool(value))
+            b.pallet(_flag(act, value))
         elif act == "start":
             self.start_line()
         else:
@@ -105,12 +118,23 @@ def run_scenario(demo: Demo, name: str | None) -> Sim:
 
 
 def play(sim: Sim, steps: list[dict], run_s: float):
-    """Do each step at its `at` (seconds from now), then run until `run_s`."""
-    t = 0.0
+    """Do each step at its `at` (seconds from now), then run until `run_s`.
+
+    Times are counted in whole scans from the start, so rounding never adds up. At least one scan
+    follows the last step, so a step at `at == run_s` still reaches the program."""
+    done = 0
+
+    def until(seconds: float):
+        nonlocal done
+        for _ in range(int(round(seconds * 1000 / sim.dt)) - done):
+            sim.line.tick(sim.dt)
+            done += 1
+
+    acted = -1
     for st in sorted(steps, key=lambda s: float(s.get("at", 0))):
-        at = float(st.get("at", 0))
-        if at > t:
-            sim.run(at - t)
-            t = at
+        until(float(st.get("at", 0)))
         sim.do(st)
-    sim.run(max(run_s - t, 0))
+        acted = done
+    until(run_s)
+    if acted == done:
+        sim.line.tick(sim.dt)

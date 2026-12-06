@@ -36,6 +36,24 @@ class Event:
 
 
 @dataclass
+class Fault:
+    """A statement that could not run (division by zero, a conversion out of range, ...)."""
+    stmt: str
+    file: str
+    line: int
+    message: str
+    first_t: int
+    last_t: int
+    count: int
+
+    def text(self, now: int | None = None) -> str:
+        n = f", {self.count} times" if self.count > 1 else ""
+        last = f"{self.last_t / 1000:.3f}".rstrip("0").rstrip(".")
+        gone = "; it ran again since" if now is not None and self.last_t < now else ""
+        return f"{self.file}:{self.line}: {self.message} (statement skipped{n}, last at {last} s{gone})"
+
+
+@dataclass
 class LastRun:
     t: int
     value: Any
@@ -49,6 +67,8 @@ class Engine:
         self.t = 0
         self.scans = 0
         self.last: dict[str, LastRun] = {}
+        self.faults: dict[str, Fault] = {}     # statement id -> the runtime error that skipped it
+        self._files = {t.owner: t.file for t in program.tags.values() if t.file}
         self.events: list[Event] = []
         self.max_events = max_events
         self.seq = 0                       # next event sequence number
@@ -57,7 +77,14 @@ class Engine:
         self._writes = {w.id: w for w in program.writes}
         self._reads = {w.id: w.reads() for w in program.writes}
         self._fb: dict[str, dict[str, Any]] = {}
-        self._tracked = {p for p, t in program.tags.items() if t.type not in ("TIME", "REAL", "LREAL")}
+        self._tracked = {p for p, t in program.tags.items() if t.type not in ("TIME", "LTIME", "REAL", "LREAL")}
+        # VAR_TEMP is set back to its initial value at every call of its POU (IEC 61131-3)
+        self._temps: dict[str, list[tuple[str, Any]]] = {}
+        init = program.initial_values()
+        for path, t in program.tags.items():
+            if t.section == "VAR_TEMP":
+                self._temps.setdefault(t.owner, []).append((path, init[path]))
+        self._has_return: dict[int, bool] = {}
 
     # --- outside world ---
     def get(self, path: str) -> Any:
@@ -71,7 +98,12 @@ class Engine:
         self.t += dt_ms
         self.scans += 1
         for prog in self.p.programs:
+            self._reset_temps(prog)
             self._run(self.p.bodies[prog])
+
+    def _reset_temps(self, inst: str):
+        for path, val in self._temps.get(inst, ()):
+            self.v[path] = val          # no event: a temporary has no history between calls
 
     # --- internals ---
     def _store(self, path: str, value: Any, by: str, reads: dict[str, Any]):
@@ -107,46 +139,91 @@ class Engine:
         finally:
             self._conds.pop()
 
+    def _returns(self, st) -> bool:
+        """Does an IF / CASE contain a RETURN (at any depth, not inside FB calls)?"""
+        k = id(st)
+        if k not in self._has_return:
+            bodies = ([b for _, b in st.branches] + [st.else_body or []])
+            self._has_return[k] = any(isinstance(x, RReturn) or (isinstance(x, (RIf, RCase)) and self._returns(x))
+                                      for b in bodies for x in b)
+        return self._has_return[k]
+
     def _run(self, body) -> bool:
         """Run statements; False when a RETURN ended the body."""
+        kept = [0]                      # condition snapshots this body pushed (see _keep_if_return)
+        try:
+            return self._run_body(body, kept)
+        finally:
+            for _ in range(kept[0]):
+                self._conds.pop()
+
+    def _run_body(self, body, kept: list[int]) -> bool:
         for st in body:
-            if isinstance(st, RAssign):
-                self._write(st.id, st.tag, self._eval(st.expr))
-            elif isinstance(st, RIf):
-                snap: dict[str, Any] = {}
-                for cond, b in st.branches:
-                    self._snap(cond, snap)
-                    if self._eval(cond):
-                        if not self._branch(b, snap):
-                            return False
-                        break
-                else:
-                    if st.else_body and not self._branch(st.else_body, snap):
-                        return False
-            elif isinstance(st, RCase):
-                snap = {}
-                self._snap(st.selector, snap)
-                sel = self._eval(st.selector)
-                for labels, b in st.branches:
-                    if any(lo <= sel <= hi for lo, hi in labels):
-                        if not self._branch(b, snap):
-                            return False
-                        break
-                else:
-                    if st.else_body and not self._branch(st.else_body, snap):
-                        return False
-            elif isinstance(st, RCall):
-                for pin, e in st.inputs:
-                    self._write(f"{st.id}:{pin.rsplit('.', 1)[1]}", pin, self._eval(e))
-                if st.builtin:
-                    self._builtin(st)
-                else:
-                    self._run(self.p.bodies[st.inst])
-                for target, src in st.outputs:
-                    self._write(f"{st.id}:=>{target}", target, self.v[src])
-            elif isinstance(st, RReturn):
-                return False
+            try:
+                if not self._exec(st, kept):
+                    return False
+            except X.EvalError as err:      # the statement is skipped: nothing written, the fault recorded
+                self._fault(st, err)
         return True
+
+    def _exec(self, st, kept: list[int]) -> bool:
+        """Run one statement; False when a RETURN ended the body."""
+        if isinstance(st, RAssign):
+            self._write(st.id, st.tag, self._eval(st.expr))
+        elif isinstance(st, RIf):
+            snap: dict[str, Any] = {}
+            for cond, b in st.branches:
+                self._snap(cond, snap)
+                if self._eval(cond):
+                    if not self._branch(b, snap):
+                        return False
+                    break
+            else:
+                if st.else_body and not self._branch(st.else_body, snap):
+                    return False
+            self._keep_if_return(st, snap, kept)
+        elif isinstance(st, RCase):
+            snap = {}
+            self._snap(st.selector, snap)
+            sel = self._eval(st.selector)
+            for labels, b in st.branches:
+                if any(lo <= sel <= hi for lo, hi in labels):
+                    if not self._branch(b, snap):
+                        return False
+                    break
+            else:
+                if st.else_body and not self._branch(st.else_body, snap):
+                    return False
+            self._keep_if_return(st, snap, kept)
+        elif isinstance(st, RCall):
+            vals = [(pin, self._eval(e)) for pin, e in st.inputs]   # all first: a fault writes none
+            for pin, val in vals:
+                self._write(f"{st.id}:{pin.rsplit('.', 1)[1]}", pin, val)
+            if st.builtin:
+                self._builtin(st)
+            else:
+                self._reset_temps(st.inst)
+                self._run(self.p.bodies[st.inst])
+            for target, src in st.outputs:
+                self._write(f"{st.id}:=>{target}", target, self.v[src])
+        elif isinstance(st, RReturn):
+            return False
+        return True
+
+    def _fault(self, st, err: Exception):
+        f = self.faults.get(st.id)
+        if f is None:
+            inst = st.id.split("@", 1)[0]
+            self.faults[st.id] = Fault(st.id, self._files.get(inst, ""), st.line, str(err), self.t, self.t, 1)
+        else:
+            f.last_t, f.count, f.message = self.t, f.count + 1, str(err)
+
+    def _keep_if_return(self, st, snap: dict[str, Any], kept: list[int]):
+        """An IF / CASE that could RETURN but did not decides every later write in this body:
+        keep the values it saw until the body ends, as the guards of those writes include it."""
+        if self._returns(st):
+            self._conds.append(snap)
+            kept[0] += 1
 
     def _builtin(self, st: RCall):
         i, fb, v, t = st.inst, st.fbtype, self.v, self.t
@@ -173,14 +250,16 @@ class Engine:
                     else:
                         et = PT if s.get("done") else 0     # IEC: ET holds PT until IN rises again
                     out = {"ET": et, "Q": bool(s["running"] and et < PT)}
-            else:  # TP
+            else:  # TP: idle -> pulse (PT) -> over (until IN falls); a new pulse only from idle
                 if IN and not s["prev"] and not s["running"]:
-                    s["running"], s["start"] = True, t
+                    s["running"], s["start"], s["over"] = True, t, False
                 if s["running"]:
-                    et = min(t - s["start"], PT)
-                    if et >= PT and not IN:
-                        s["running"] = False
-                    out = {"ET": et if s["running"] else 0, "Q": et < PT}
+                    et = PT if s.get("over") else min(t - s["start"], PT)
+                    if et >= PT:
+                        s["over"] = True        # a later, larger PT does not restart the pulse
+                        if not IN:
+                            s["running"] = False
+                    out = {"ET": et if s["running"] else 0, "Q": not s["over"]}
                 else:
                     out = {"ET": 0, "Q": False}
             s["prev"] = IN

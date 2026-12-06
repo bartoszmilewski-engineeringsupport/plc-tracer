@@ -14,6 +14,7 @@ import asyncio
 import copy
 import functools
 import itertools
+import json
 import math
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -58,6 +59,7 @@ _WRITES = re.compile(r"\b(CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|FOREACH|LOA
                      r"|\bCALL\b(?!\s+db\.(?:index\.fulltext\.queryNodes|labels|relationshipTypes|propertyKeys)\b)",
                      re.I)
 MAX_ROWS = 200
+MAX_BYTES = 1_000_000          # the cypher answer, as JSON: a size cap as well as a row cap
 QUERY_TIMEOUT_S = 10
 
 
@@ -82,7 +84,7 @@ class Session:
         if db:
             if not Path(db).exists():
                 raise FileNotFoundError(f"no Relate store at {db}")
-            self.conn = graph.connect(db)
+            self.conn = graph.connect(db, read_only=True)    # other readers (the CLI, a 2nd client) can open it too
         else:
             from .cli import DEFAULT_DEMO
             self.demo = load_demo(demo_folder or DEFAULT_DEMO)
@@ -139,7 +141,8 @@ def status(conn) -> dict:
         z["running"] = bool(motors) and all(m.get("feedback", m.get("run")) for m in motors)
     return {"line": line.get("name"), "scenario": line.get("scenario") or "normal", "t_s": line["t"] / 1000,
             "zones": list(zones.values()), "devices": other,
-            "alarms": q("MATCH (a:Alarm {active: true}) RETURN a.code AS code, a.text AS text ORDER BY a.code")}
+            "alarms": q("MATCH (a:Alarm {active: true}) RETURN a.code AS code, a.text AS text ORDER BY a.code"),
+            "runtime_errors": line.get("faults") or []}
 
 
 class Owner:
@@ -332,13 +335,13 @@ def make_server(session: Session, owner: Owner):
         conn = graph.connect()
         kept = False
         try:
-            graph.load(conn, demo, sim.engine, f"{S.scenario} + what_if")
+            graph.load(conn, demo, sim.engine, f"{_base(S.scenario)} + what_if")
             out: dict[str, Any] = {"status": status(conn)}
             if ask:
                 out["why"] = tracer_why(Tracer(conn), ask)
             if keep:
                 old = S.conn
-                S.sim, S.conn, S.scenario = sim, conn, f"{S.scenario} + what_if"
+                S.sim, S.conn, S.scenario = sim, conn, f"{_base(S.scenario)} + what_if"
                 kept = True
                 old.close()
             return out
@@ -365,15 +368,45 @@ def make_server(session: Session, owner: Owner):
         conn = S.conn
         conn.autocommit, conn.statement_timeout = False, QUERY_TIMEOUT_S
         try:                                    # rolled back whatever it is, so nothing can stick
-            rows = [dict(r) for r in itertools.islice(conn.execute(query, params or {}), MAX_ROWS + 1)]
+            rows = [{k: _plain(v) for k, v in dict(r).items()}
+                    for r in itertools.islice(conn.execute(query, params or {}), MAX_ROWS + 1)]
         except relate.Error as e:
             raise ValueError(str(e)) from None
         finally:
             conn.rollback()
             conn.autocommit, conn.statement_timeout = True, None
-        return {"rows": rows[:MAX_ROWS], "truncated": len(rows) > MAX_ROWS}
+        truncated, rows = len(rows) > MAX_ROWS, rows[:MAX_ROWS]
+        while len(rows) > 1 and len(json.dumps(rows, default=str)) > MAX_BYTES:   # one huge value is bounded too
+            rows, truncated = rows[:len(rows) // 2], True
+        if rows and len(json.dumps(rows, default=str)) > MAX_BYTES:
+            raise ValueError(f"the result is larger than {MAX_BYTES // 1_000_000} MB; return less")
+        return {"rows": rows, "truncated": truncated}
 
     return mcp_server
+
+
+def _base(scenario: str) -> str:
+    """The scenario a chain of kept what_ifs started from (so the name does not grow)."""
+    return scenario.split(" + what_if")[0]
+
+
+def _plain(v):
+    """A cypher value as strict JSON: nodes, relationships and paths with their properties,
+    NaN and infinity as null (json.dumps would write NaN, which JSON parsers refuse)."""
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if isinstance(v, relate.Node):
+        return {"id": v.id, "labels": list(v.labels), "properties": _plain(dict(v.properties))}
+    if isinstance(v, relate.Relationship):
+        return {"id": v.id, "type": v.type, "start": v.start, "end": v.end,
+                "properties": _plain(dict(v.properties))}
+    if isinstance(v, relate.Path):
+        return {"nodes": [_plain(n) for n in v.nodes], "relationships": [_plain(r) for r in v.relationships]}
+    if isinstance(v, dict):
+        return {k: _plain(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_plain(x) for x in v]
+    return v
 
 
 def main(demo: str | None = None, scenario: str | None = None, db: str | None = None):

@@ -69,10 +69,11 @@ class Node:
     verdict: str = ""
     waits_for: bool = False       # a NOT-term of a wait: what the wait is waiting for
     rank: int = 9
+    fault: str = ""              # the runtime error of the statement that writes it
     device: dict | None = None
     alarms: list[dict] = field(default_factory=list)
     notes: list[dict] = field(default_factory=list)
-    children: list["Node"] = field(default_factory=list)
+    children: list[Node] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -90,10 +91,12 @@ class Trace:
     now: int
     scenario: str = ""
     alarms: list[dict] = field(default_factory=list)   # every active alarm on the line
+    faults: list[str] = field(default_factory=list)    # runtime errors: statements the PLC skipped
 
     def to_dict(self) -> dict:
         return {"question": self.question, "verdict": self.verdict, "summary": self.summary,
                 "now_ms": self.now, "scenario": self.scenario, "chain": self.chain, "alarms": self.alarms,
+                "faults": self.faults,
                 "causes": [_leaf_dict(n) for n in self.causes],
                 "remedies": [_leaf_dict(n) for n in self.remedies],
                 "tree": self.target.to_dict()}
@@ -120,6 +123,15 @@ def _flatten(e, op):
     return [e]
 
 
+def _ev(e, get):
+    """Evaluate for the explanation: a term with no value (x / 0 ...) counts as unknown (None),
+    never as an exception in the middle of a trace. The engine reports those faults itself."""
+    try:
+        return X.evaluate(e, get)
+    except X.EvalError:
+        return None
+
+
 def decisive(e, get, key: bool = True) -> list[tuple[str, bool]]:
     """The references that decide a boolean expression's value, with key=True when that term
     alone fixes the result (a FALSE term of an AND, a TRUE term of an OR)."""
@@ -132,7 +144,10 @@ def decisive(e, get, key: bool = True) -> list[tuple[str, bool]]:
         return decisive(e[1], get, key)
     if k == "bin" and e[1] in ("AND", "OR"):
         ops = _flatten(e, e[1])
-        vals = [bool(X.evaluate(o, get)) for o in ops]
+        raw = [_ev(o, get) for o in ops]
+        if not all(isinstance(v, bool) for v in raw):   # bitwise on integers (5 AND 3), or unknown
+            return [(r, key) for r in X.unique_refs(e)]
+        vals = raw
         ctrl = e[1] == "OR"
         res = any(vals) if ctrl else all(vals)
         if res == ctrl:
@@ -164,6 +179,10 @@ class Tracer:
             raise RuntimeError("the graph is empty: load a program first")
         self.line = line["l"]
         self.now = self.line["t"]
+        # runtime errors of the last scan decide; older ones are only listed
+        self._all_faults: list[str] = list(self.line.get("faults") or [])
+        self._faults = {s: f for s, f, a in zip(self.line.get("fault_stmts") or [], self._all_faults,
+                                                 self.line.get("fault_active") or []) if a}
         self._tags: dict[str, dict] = {}
         self._writers: dict[str, list[dict]] = {}
         self._ctx: dict[str, dict] = {}
@@ -271,12 +290,18 @@ class Tracer:
         remedies = self._remedies(root)
         # a cause that is still there must go first (a tote still at the eye)
         still = [c for c in causes if c.kind == "input" and c.at is not None and c.verdict == "fault"
-                 and self.tag(c.path)["value"] == c.value]
+                 and self.tag(c.path)["value"] == c.value
+                 and not (c.value is False and self._run_off_now(c.path))]   # a motor that is not asked to run
         remedies = still + [r for r in remedies if all(r.path != x.path for x in still)]
+        # a motor fault whose motor cannot be seen now (run output off): a check after the reset, not a claim
+        unknown = [c for c in causes if c.kind == "input" and c.at is not None and c.verdict == "fault"
+                   and c.value is False and self._run_off_now(c.path)]
+        remedies += [c for c in unknown if all(c.path != r.path for r in remedies)]
         verdict = self._verdict(root, causes)
         t = Trace(f"Why is {self.tag(path)['short']} {fmt(root.value)}?", root, verdict, "", causes,
                   remedies, chain, self.now, self.line.get("scenario", ""))
         t.alarms = self._q("MATCH (a:Alarm {active: true}) RETURN a.code AS code, a.text AS text ORDER BY a.code")
+        t.faults = self._all_faults
         t.summary = self._summary(t)
         return t
 
@@ -294,6 +319,23 @@ class Tracer:
         return f"unchanged since {secs(hf)} (older history is not loaded)" if hf else default
 
     def explain(self, path: str, at: Moment | None, depth: int, role: str, remedy: bool = False) -> Node:
+        n = self._explain(path, at, depth, role, remedy)
+        if n.kind != "seen":
+            err = self.fault_of(path)
+            if err:                                   # its statement could not run: say so, do not guess
+                n.fault = err
+                n.text = (n.text + "; " if n.text else "") + "RUNTIME ERROR " + err
+        return n
+
+    def fault_of(self, path: str) -> str:
+        """The runtime error of a statement that writes `path` ('' if none)."""
+        for w in self.writers(path):
+            for sid, text in self._faults.items():
+                if w["id"] == sid or w["id"].startswith(sid + ":"):
+                    return text
+        return ""
+
+    def _explain(self, path: str, at: Moment | None, depth: int, role: str, remedy: bool = False) -> Node:
         n = self._node(path, at, role)
         key = (path, at, remedy)
         if key in self._seen:
@@ -334,9 +376,9 @@ class Tracer:
         n.kind = "changed"
         n.since = ev["t"]
         n.text = f"became {fmt(ev['new'])} at {secs(ev['t'])}"
-        w = self.stmt(ev["by"]) if ev["by"] != FIELD else None
-        if w:
-            self._write(n, w, json.loads(ev["reads"] or "{}"), (ev["t"], ev["i"]), depth, remedy)
+        writer = self.stmt(ev["by"]) if ev["by"] != FIELD else None
+        if writer:
+            self._write(n, writer, json.loads(ev["reads"] or "{}"), (ev["t"], ev["i"]), depth, remedy)
         return n
 
     def _latched(self, n: Node, ev: dict, depth: int, remedy: bool, seal: bool = False):
@@ -365,8 +407,8 @@ class Tracer:
 
         def with_self(v):
             return lambda r: v if r == path else get(r)
-        return (bool(X.evaluate(expr, with_self(value))) == value
-                and bool(X.evaluate(expr, with_self(not value))) != value)
+        return (bool(_ev(expr, with_self(value))) == value
+                and bool(_ev(expr, with_self(not value))) != value)
 
     def _input(self, n: Node, at: Moment | None, depth: int, remedy: bool) -> Node:
         n.kind = "input"
@@ -383,7 +425,11 @@ class Tracer:
             n.text = f"{d['name']} {word}: {d['location']}" if d.get("location") else f"{d['name']} {word}"
             if at is not None:
                 now = self.tag(n.path)["value"]
-                n.text += f"; now {fmt(now)}" + (" (still)" if now == n.value else "")
+                if now is False and self._run_off_now(n.path):
+                    n.text += "; now " + UNSEEN          # off feedback proves nothing then
+                else:
+                    n.text += f"; now {state_word(n, now) if isinstance(now, bool) else fmt(now)}" + (
+                        " (still)" if now == n.value else "")
             if d["kind"] == "motor" and d.get("role") == "feedback" and n.value is False:
                 r = self._one("MATCH (:Tag {path: $p})<-[:WIRED_TO {role: 'feedback'}]-(m:Device)"
                               "-[:WIRED_TO {role: 'run'}]->(t:Tag) RETURN t.path AS t", p=n.path)
@@ -566,8 +612,8 @@ class Tracer:
         for w in self.writers(n.path):
             expr = jload_expr(w["expr"])
             guard = jload_expr(w.get("guard"))
-            if guard is not None and not bool(X.evaluate(guard, get)):
-                if X.evaluate(expr, get) == n.value:
+            if guard is not None and not bool(_ev(guard, get)):
+                if _ev(expr, get) == n.value:
                     continue                      # it would write the same value
                 for ref, key in _merge(decisive(guard, get)):
                     if key:
@@ -580,7 +626,7 @@ class Tracer:
 
                     def flipped(r, ref=ref, v=v):
                         return (not v) if r == ref else get(r)
-                    if X.evaluate(expr, flipped) != n.value:
+                    if _ev(expr, flipped) != n.value:
                         self._remedy_child(n, ref, w)
 
     def _overrides(self, n: Node, w: dict, depth: int, remedy: bool):
@@ -590,9 +636,9 @@ class Tracer:
         lines = []
         for o in self.writers(n.path):
             guard = jload_expr(o.get("guard"))
-            if o["seq"] <= w["seq"] or guard is None or bool(X.evaluate(guard, get)):
+            if o["seq"] <= w["seq"] or guard is None or bool(_ev(guard, get)):
                 continue
-            if X.evaluate(jload_expr(o["expr"]), get) == n.value:
+            if _ev(jload_expr(o["expr"]), get) == n.value:
                 continue
             terms = _merge(decisive(guard, get))
             keys = [r for r, k in terms if k] or [r for r, _ in terms]
@@ -619,7 +665,8 @@ class Tracer:
                     flags.discard("waitfor")      # only the innermost wait's NOT-terms count
             if n.waits_for:
                 flags.add("waitfor")
-            if n.device and n.device["kind"] in ("estop", "guard_door", "safety_relay") and n.value is False:
+            if (n.device and n.device["kind"] in ("estop", "guard_door", "safety_relay") and n.value is False
+                    and not self._cleared(n)):    # an e-stop released since then no longer opens the circuit
                 flags.add("safety")
             keys = [c for c in n.children if c.role == "key"]
             if keys and all(c.kind == "seen" for c in keys):
@@ -630,6 +677,8 @@ class Tracer:
                             2 if "wait" not in flags else 3 if "waitfor" in flags else 4)
                     if rank == 2 and n.verdict in ("wait", "stopped"):
                         rank = 4 if n.verdict == "wait" else 5   # a running timer, a finished pulse
+                    if rank in (1, 2) and root.value is False and self._cleared(n):
+                        rank = 5            # it tripped the logic, has cleared since: only the latch it left holds
                     found.append((rank, len(found), n, chain))
                     n.verdict = ("fault" if rank == 0 else "safety" if rank == 1 else
                                  "interlock" if rank == 2 else "wait" if rank < 5 else "stopped")
@@ -642,12 +691,22 @@ class Tracer:
         found.sort(key=lambda f: (f[0], -len(f[3]), f[1]))
         return [f[2] for f in found], (found[0][3] if found else [])
 
+    def _run_off_now(self, path: str) -> str | None:
+        """For a motor's feedback signal: its run output, if that is off now (else None)."""
+        r = self._one("MATCH (:Tag {path: $p})<-[:WIRED_TO {role: 'feedback'}]-(m:Device)"
+                      "-[:WIRED_TO {role: 'run'}]->(t:Tag) RETURN t.path AS t, t.value AS v", p=path)
+        return r["t"] if r and r["v"] is False else None
+
+    def _cleared(self, n: Node) -> bool:
+        """A value read at a past moment that is different now: the cause has gone away since."""
+        return n.at is not None and self.tag(n.path).get("value") != n.value
+
     def _remedies(self, root: Node) -> list[Node]:
         out: list[Node] = []
 
         def walk(n: Node, inside: bool):
             inside = inside or n.role == "remedy"
-            rem = [c for c in n.children if c.role == "remedy" and c.kind != "seen"]
+            rem = [c for c in n.children if c.role == "remedy"]   # a seen remedy is still a deeper step
             if inside and not rem and n.role == "remedy":
                 if all(o.path != n.path for o in out):
                     out.append(n)
@@ -658,6 +717,8 @@ class Tracer:
         return out
 
     def _verdict(self, root: Node, causes: list[Node]) -> str:
+        if root.fault:
+            return "error"
         if causes and root.value is False:
             return causes[0].verdict
         if root.value is False:
@@ -683,16 +744,22 @@ class Tracer:
             parts.append(s + ".")
             for a in c.alarms:
                 parts.append(f"Alarm {a['code']}: {a['text']}.")
+        for f in t.faults:
+            parts.append(f"Runtime error: {f}.")
         if t.alarms:
             parts.append("Active alarms: " + "; ".join(f"{a['code']} {a['text']}" for a in t.alarms) + ".")
         if t.remedies:
             parts.append("To clear: " + "; ".join(
-                f"{m.short} must become {fmt(not m.value) if isinstance(m.value, bool) else '?'}"
-                + (f" ({m.device['name']})" if m.device else "") for m in t.remedies[:3]) + ".")
+                (f"if it trips again, check {m.device['name'] if m.device else m.short}" if UNSEEN in m.text else
+                 f"{m.short} must become {fmt(not m.value) if isinstance(m.value, bool) else '?'}"
+                 + (f" ({m.device['name']})" if m.device else "")) for m in t.remedies[:3]) + ".")
         return " ".join(parts)
 
 
+UNSEEN = "unknown (its run output is off)"
+
 VERDICT_TEXT = {
+    "error": "A runtime error stops the statement that writes it.",
     "fault": "A latched fault is in the way.",
     "safety": "The safety circuit is open.",
     "interlock": "An interlock or permissive is missing.",
@@ -714,7 +781,7 @@ STATE_WORD = {
     ("palletiser", False): "not ready", ("palletiser", True): "ready",
 }
 
-VERDICT_COLOR = {"fault": "31", "safety": "35", "interlock": "33", "wait": "36", "on": "32"}
+VERDICT_COLOR = {"error": "1;31", "fault": "31", "safety": "35", "interlock": "33", "wait": "36", "on": "32"}
 
 
 def state_word(n: Node, value: Any = None) -> str:
@@ -804,6 +871,8 @@ def render(t: Trace, color: bool = False) -> str:
            + (f" ({r.comment})" if r.comment else "")]
     if VERDICT_TEXT.get(t.verdict):
         out.append(pad + VERDICT_TEXT[t.verdict])
+    for i, f in enumerate(t.faults):
+        out.append(lab("Error" if i == 0 else "") + paint(f, "1;31"))
     for i, c in enumerate(primary[:3]):
         what = f"{device_name(c)} {state_word(c)}" if c.device else f"{c.short} = {fmt(c.value)}"
         when = ""
@@ -811,6 +880,9 @@ def render(t: Trace, color: bool = False) -> str:
             when = f", since {secs(c.at)}"
             if c.kind == "input":
                 now = c.text.split("; now ", 1)[1].split(";")[0] if "; now " in c.text else ""
+                now_v = {"TRUE": True, "FALSE": False}.get(now)
+                if now_v is not None and c.device:
+                    now = state_word(c, now_v)        # "now released", not "now TRUE"
                 when += ", still now" if "(still)" in now else (f", now {now}" if now else "")
         elif c.since is not None:
             when = f", since {secs(c.since)} ({secs(t.now - c.since)} ago)"
@@ -821,7 +893,9 @@ def render(t: Trace, color: bool = False) -> str:
     for i, a in enumerate(t.alarms):
         out.append(lab("Alarm" if i == 0 else "") + paint(f"{a['code']} {a['text']}", "31"))
     for i, m in enumerate(t.remedies[:4]):
-        if m.device and m.device["kind"] == "start_button":
+        if UNSEEN in m.text and m.at is not None:          # UNSEEN is only added to a past reading
+            what = f"if it trips again: check {device_name(m)} ({state_word(m)} at {secs(m.at)})"
+        elif m.device and m.device["kind"] == "start_button":
             what = f"press {device_name(m)}"
         elif m.device and isinstance(m.value, bool):
             what = f"{device_name(m)} must be {state_word(m, not m.value)}"

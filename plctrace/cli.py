@@ -18,15 +18,31 @@ import os
 import sys
 from pathlib import Path
 
+import yaml
+
 from . import graph
 from .sim.run import load_demo, run_scenario
 from .why import Tracer, render
 
-DEFAULT_DEMO = Path(__file__).resolve().parents[1] / "demo" / "line"
+def _default_demo() -> Path:
+    """demo/line in a source checkout, else the copy installed with the package (plctrace/demo/line)."""
+    repo = Path(__file__).resolve().parents[1] / "demo" / "line"
+    return repo if repo.is_dir() else Path(__file__).resolve().parent / "demo" / "line"
+
+
+DEFAULT_DEMO = _default_demo()
 
 
 def _demo(args):
-    return load_demo(args.demo or DEFAULT_DEMO)
+    folder = args.demo or DEFAULT_DEMO
+    try:
+        demo = load_demo(folder)
+        for name, text in demo.notes.items():   # a bad note fails here, not as a traceback in the graph build
+            graph.parse_note(name, text)
+        return demo
+    except (OSError, ValueError, KeyError, yaml.YAMLError) as e:     # a broken folder: say what, no traceback
+        msg = e.args[0] if isinstance(e, KeyError) and e.args else e
+        sys.exit(f"cannot load the demo folder {folder}: {msg}")
 
 
 def _conn(args):
@@ -34,7 +50,10 @@ def _conn(args):
     if args.db and not args.scenario:
         if not Path(args.db).exists():
             sys.exit(f"no Relate store at {args.db}: create it with `plctrace load --db {args.db}`")
-        return graph.connect(args.db)
+        try:
+            return graph.connect(args.db, read_only=True)    # reads only: no lock, nothing written
+        except graph.StoreError as e:
+            sys.exit(str(e))
     if args.db and args.cmd != "load":
         sys.exit(f"`{args.cmd}` reads a store and never rewrites it: drop --scenario, "
                  f"or write the store first with `plctrace load --scenario ... --db {args.db}`")
@@ -137,7 +156,9 @@ def main(argv=None):
     common(p)
     p.set_defaults(fn=cmd_cypher)
     p = sub.add_parser("web", help="export every scenario for the browser view (web/)")
-    p.add_argument("--out", default=str(DEFAULT_DEMO.parents[1] / "web" / "data"))
+    repo_web = Path(__file__).resolve().parents[1] / "web"
+    p.add_argument("--out", default=str((repo_web if repo_web.is_dir() else Path.cwd() / "web") / "data"),
+                   help="where to write (default: web/data in the repo, else ./web/data)")
     p.set_defaults(fn=cmd_web)
     p = sub.add_parser("mcp", help="run the MCP server on stdio (for any MCP client)")
     common(p)
