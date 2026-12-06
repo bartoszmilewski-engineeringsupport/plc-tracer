@@ -2,8 +2,10 @@
 three air-pressure switches each shared by many zones (diamond dependencies) and a seal-in LineRun latch.
 
 Measured on a desktop PC: 1,000 scans of the 50-zone program take about 1.2 s and a `why` that walks the
-whole line about 60 ms. CI runners are slower and shared, so the timing bounds here are loose; they catch
-a change in complexity (a loop, an exponential walk), not a few percent."""
+whole line about 40 ms. CI runners are slower and shared, so the timing bounds here are loose; they catch
+a change in complexity (a loop, an exponential walk), not a few percent. Under a line tracer (coverage's
+sys.settrace mode, a debugger) every line costs 5 to 10 times more, so the two timing tests are skipped
+there. Plain pytest runs them, and so does CI on Python 3.14, where coverage uses sys.monitoring."""
 import sys
 import time
 from pathlib import Path
@@ -22,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from synthetic_line import AIR_GROUPS, write_line  # noqa: E402
 
 ZONES = 50
+timed = pytest.mark.skipif(sys.gettrace() is not None, reason="a line tracer (coverage, debugger) skews wall time")
 
 
 @pytest.fixture(scope="module")
@@ -130,6 +133,7 @@ def test_a_very_long_chain_is_cut_cleanly_not_with_a_recursion_error():
     assert "depth limit" in render(t, color=False)
 
 
+@timed
 def test_1000_scans_of_the_50_zone_line(big):
     sim = Sim(big)
     sim.run(1.0)
@@ -142,6 +146,7 @@ def test_1000_scans_of_the_50_zone_line(big):
     assert took < 6.0, f"1,000 scans took {took:.2f} s (desktop: about 1.2 s)"
 
 
+@timed
 def test_why_on_the_50_zone_line_is_fast(jammed):
     _, conn = jammed
     tr = Tracer(conn)
@@ -150,4 +155,4 @@ def test_why_on_the_50_zone_line_is_fast(jammed):
     for _ in range(5):
         Tracer(conn).why("M1Run")
     took = (time.perf_counter() - t0) / 5
-    assert took < 0.25, f"why took {took * 1000:.0f} ms (desktop: about 60 ms)"
+    assert took < 0.25, f"why took {took * 1000:.0f} ms (desktop: about 40 ms)"

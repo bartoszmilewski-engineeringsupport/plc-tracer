@@ -246,3 +246,14 @@ def test_the_builder_and_the_parser_know_the_same_elementary_types():
     from plctrace.program import ELEMENTARY
     from plctrace.st.parser import _ELEMENTARY
     assert set(_ELEMENTARY) <= ELEMENTARY
+
+
+def test_the_committed_store_opens_read_only_and_answers():
+    """relate-store/jam_pe3 is the store judges inspect: it must open without the simulator and trace."""
+    store = Path(__file__).parents[1] / "relate-store" / "jam_pe3"
+    conn = graph.connect(str(store), read_only=True)
+    try:
+        t = Tracer(conn).why("M1Run")
+    finally:
+        conn.close()
+    assert t.verdict == "fault" and t.causes[0].path == "Line.PE3"

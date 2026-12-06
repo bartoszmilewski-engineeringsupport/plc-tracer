@@ -1,0 +1,229 @@
+{
+  "format_version": 5,
+  "next_node_id": 840,
+  "next_rel_id": 1603,
+  "checkpoint_lsn": 1,
+  "commit_ts": 1,
+  "node_parts": [
+    {
+      "path": "nodes/0-262144-73fdcc9a87d68855aa714cf57c19001c.parquet",
+      "id_lo": 0,
+      "id_hi": 262144,
+      "rows": 840,
+      "bytes": 38340
+    }
+  ],
+  "rel_parts": [
+    {
+      "path": "relationships/0-262144-c8d3d414c7644f62b0914ed4aac86e88.parquet",
+      "id_lo": 0,
+      "id_hi": 262144,
+      "rows": 1603,
+      "bytes": 18941
+    }
+  ],
+  "bytes_per_node": 45.642857142857146,
+  "bytes_per_rel": 11.815970056144728,
+  "codec": "parquet",
+  "indexes": [
+    {
+      "name": "alarm_code",
+      "label": "Alarm",
+      "property": "code#RANGE#alarm_code"
+    },
+    {
+      "name": "device_name",
+      "label": "Device",
+      "property": "name#RANGE#device_name"
+    },
+    {
+      "name": "note_text",
+      "label": "Note",
+      "property": "title,text#FULLTEXT#note_text"
+    },
+    {
+      "name": "stmt_id",
+      "label": "Stmt",
+      "property": "id#RANGE#stmt_id"
+    },
+    {
+      "name": "tag_path",
+      "label": "Tag",
+      "property": "path#RANGE#tag_path"
+    },
+    {
+      "name": "zone_name",
+      "label": "Zone",
+      "property": "name#RANGE#zone_name"
+    }
+  ],
+  "constraints": [
+    {
+      "name": "alarm_code",
+      "relationship": false,
+      "label": "Alarm",
+      "properties": [
+        "code"
+      ],
+      "kind": "unique",
+      "property_type": null
+    },
+    {
+      "name": "device_name",
+      "relationship": false,
+      "label": "Device",
+      "properties": [
+        "name"
+      ],
+      "kind": "unique",
+      "property_type": null
+    },
+    {
+      "name": "stmt_id",
+      "relationship": false,
+      "label": "Stmt",
+      "properties": [
+        "id"
+      ],
+      "kind": "unique",
+      "property_type": null
+    },
+    {
+      "name": "tag_path",
+      "relationship": false,
+      "label": "Tag",
+      "properties": [
+        "path"
+      ],
+      "kind": "unique",
+      "property_type": null
+    },
+    {
+      "name": "zone_name",
+      "relationship": false,
+      "label": "Zone",
+      "properties": [
+        "name"
+      ],
+      "kind": "unique",
+      "property_type": null
+    }
+  ],
+  "theater": {
+    "databases": {
+      "neo4j": [
+        25,
+        false
+      ],
+      "system": [
+        25,
+        false
+      ],
+      "system_ontologies": [
+        25,
+        false
+      ]
+    },
+    "index_details": {
+      "alarm_code": {
+        "kind": "Range",
+        "relationship": false,
+        "labels": [
+          "Alarm"
+        ],
+        "properties": [
+          "code"
+        ],
+        "with_properties": []
+      },
+      "device_name": {
+        "kind": "Range",
+        "relationship": false,
+        "labels": [
+          "Device"
+        ],
+        "properties": [
+          "name"
+        ],
+        "with_properties": []
+      },
+      "note_text": {
+        "kind": "Fulltext",
+        "relationship": false,
+        "labels": [
+          "Note"
+        ],
+        "properties": [
+          "title",
+          "text"
+        ],
+        "with_properties": []
+      },
+      "stmt_id": {
+        "kind": "Range",
+        "relationship": false,
+        "labels": [
+          "Stmt"
+        ],
+        "properties": [
+          "id"
+        ],
+        "with_properties": []
+      },
+      "tag_path": {
+        "kind": "Range",
+        "relationship": false,
+        "labels": [
+          "Tag"
+        ],
+        "properties": [
+          "path"
+        ],
+        "with_properties": []
+      },
+      "zone_name": {
+        "kind": "Range",
+        "relationship": false,
+        "labels": [
+          "Zone"
+        ],
+        "properties": [
+          "name"
+        ],
+        "with_properties": []
+      }
+    },
+    "index_options": {
+      "alarm_code": {},
+      "device_name": {},
+      "note_text": {
+        "indexConfig": {
+          "t": "map",
+          "v": {
+            "fulltext.analyzer": {
+              "t": "string",
+              "v": "standard-no-stop-words"
+            },
+            "fulltext.eventually_consistent": {
+              "t": "bool",
+              "v": false
+            }
+          }
+        }
+      },
+      "stmt_id": {},
+      "tag_path": {},
+      "zone_name": {}
+    },
+    "graph_types": {},
+    "current_graph_type": {
+      "node_types": [],
+      "edge_types": [],
+      "constraints": [],
+      "drop_constraint_names": []
+    },
+    "derived_constraints": {}
+  },
+  "query_engine": "in-memory",
+  "write_engine": "local"
+}

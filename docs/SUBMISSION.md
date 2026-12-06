@@ -122,20 +122,25 @@ like on the shop floor. Claude Code wrote much of the code, the tests and the do
 direction. I reviewed and ran every change, steered the fixes and the quality audit, and decided what
 went in.
 
+The demo video was made the same way: Claude Code recorded the screen shots and cut them with ffmpeg
+to my script, and the voice-over is AI text-to-speech (Runway). The AI-assistant shot in the video is
+Claude Code calling the project's MCP server.
+
 The tracer itself uses no LLM at runtime and needs no API key.
 
 ---
 
-# Video (2 minutes max)
+# Video (2 minutes max): 1:52
 
 | Time | Show | Say |
 |---|---|---|
-| 0:00 | HMI-style line in the web view, jam scenario, C1 to C3 red | "Conveyor C1 has stopped. Why? Normally: a laptop, the PLC program, and 20 minutes." |
-| 0:12 | Terminal: `plctrace why M1Run -s jam_pe3` | "PLC Tracer reads the Structured Text, puts program, wiring, alarms and notes in one Relate graph, and walks it with the live values." |
-| 0:30 | Scroll the trace: zone chain, C3 latched fault, jam timer, PE3 | "M1 waits for C2, C2 for C3, C3 has a jam fault latched 7 seconds ago: photo-eye PE3 blocked for 8 seconds. It is still blocked." |
-| 0:45 | Web view, right column: 15 inputs, PE3 highlighted | "A plain graph query says M1 depends on 15 inputs. The tracer names one." |
-| 0:55 | Web view: estop scenario, ES2 not among the 15 | "And e-stops are not even in the program: the tracer follows the safety relay's wiring." |
-| 1:05 | Pallet change scenario, WAIT | "Not every stop is a fault: this one is a palletiser changing pallets. Normal wait." |
-| 1:15 | An AI assistant with the MCP server: "Line 2 stopped, why and what do I do?" then "if I clear PE3 and press START twice, does it run?" | "From an AI assistant, the same graph through MCP. what_if tries the fix on a copy of the line first." |
-| 1:40 | Web view Cypher console, a query | "The graph runs in the browser too, on Relate WASM." |
-| 1:50 | README | "Open source, no PLC or API key needed. PLC Tracer." |
+| 0:00 | Web view: the line running, then the jam scenario, C1 to C3 in fault | "Line 2 has stopped. Conveyor C1 is not running. Normally, someone opens the PLC program on a laptop and follows the logic by hand. On a long line, that's twenty minutes per stop." |
+| 0:12 | Terminal: `plctrace why M1Run -s jam_pe3` | "PLC Tracer puts the Structured Text program, the plant wiring, the alarms and the maintenance notes into one Relate graph, and walks it with the live values. C1 waits for C2, C2 waits for C3, and C3 has a latched jam fault: photo-eye PE3 was blocked for eight seconds, and it still is. It ends with the alarm, the place, and how to clear it." |
+| 0:37 | Web view: the plain dependency query, 15 inputs, PE3 highlighted | "A plain dependency query in Cypher says M1 depends on fifteen inputs. It can't say which one matters. The tracer names one: PE3." |
+| 0:47 | Web view: e-stop scenario | "E-stops are not in the program at all. The tracer follows the safety relay's wiring in the graph, to e-stop ES2 on the palletiser fence." |
+| 0:57 | Web view: pallet change scenario, WAIT | "And not every stop is a fault. Here the palletiser is changing a pallet: a normal wait, no action needed." |
+| 1:04 | Terminal: Claude Code with only the PLC Tracer MCP server, calls `why` and `what_if` | "The same graph is an MCP server. An AI assistant asks why, then uses what-if to try the fix on a copy of the line, before anyone touches it. Clear PE3, press START twice, and the line runs." |
+| 1:19 | Terminal: `ls relate-store/jam_pe3`, `plctrace why M1Run --db relate-store/jam_pe3` | "The graph can also live on disk, as a Relate store. This one is in the repo, so judges can open it and get the same answer." |
+| 1:27 | Web view of the synthetic 50-zone line, jam in the last zone | "On a synthetic fifty-zone line, the trace follows every zone to the jam at the last photo-eye, in about forty milliseconds." |
+| 1:35 | Web view: Cypher console, "What changed in the last 10 s" | "In the browser, the same graph runs on Relate WebAssembly, and you can query it live. Here: what changed in the last ten seconds." |
+| 1:44 | Web view, repo URL | "PLC Tracer. Open source, and no PLC or API key needed." |

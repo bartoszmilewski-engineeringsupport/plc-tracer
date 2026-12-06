@@ -148,6 +148,28 @@ trace directly (a zone, a device, or the tag the scenario asks about).
 
 ## How it uses Relate
 
+- **Mode:** in memory and directory. `--scenario` simulates the line and loads the graph into an
+  in-memory database; `plctrace load --db <dir>` writes the same graph to a directory store, and
+  `--db` reads it back (the CLI and the MCP server open it read-only, so several readers can share it).
+  The browser view uses in-memory Relate WASM.
+- **Why:** a scenario is a snapshot. Rebuilding it in memory takes about half a second and nothing goes
+  stale; a directory store keeps one snapshot (a shift's stop, say) that others can open and inspect
+  later, without the simulator.
+- **What the graph models:** the PLC program (instances, statements, tags and which statement reads
+  and writes which tag), the plant (devices, their wiring to tags, zones, the safety relay's inputs),
+  alarms, maintenance notes, and the recent events with the values each write read.
+
+### Where the data lives
+
+[`relate-store/jam_pe3`](relate-store/jam_pe3) is a directory store of the `jam_pe3` scenario (about
+840 nodes and 1,600 relationships), written by `plctrace load -s jam_pe3 --db relate-store/jam_pe3`.
+Inspect it without running the simulator:
+
+```bash
+plctrace why M1Run --db relate-store/jam_pe3
+plctrace cypher --db relate-store/jam_pe3 "MATCH (d:Device)-[:WIRED_TO]->(t:Tag) RETURN d.name, t.short, t.value"
+```
+
 Relate is the only store. Everything the tracer and the tools know comes from Cypher over one graph:
 
 - **Embedded Python** (`relate-db`): `graph.load` replaces the graph in one transaction with UNWIND
