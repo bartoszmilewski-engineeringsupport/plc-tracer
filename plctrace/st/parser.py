@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from fractions import Fraction
 from functools import lru_cache
@@ -323,9 +324,24 @@ def parse_text(text: str, file: str = "<string>", source: Source | None = None) 
     return source
 
 
-def parse_files(paths) -> Source:
+def _file_name(p: Path, root: str | Path | None) -> str:
+    """p relative to root, without following links (a linked .st file keeps the name it has in the
+    folder); the bare file name if p is not under root (another drive, say)."""
+    if root is None:
+        return p.as_posix()
+    rel = Path(os.path.relpath(os.path.abspath(p), os.path.abspath(root))) if _same_drive(p, root) else None
+    return rel.as_posix() if rel is not None and ".." not in rel.parts else p.name
+
+
+def _same_drive(a, b) -> bool:
+    return os.path.splitdrive(os.path.abspath(a))[0].lower() == os.path.splitdrive(os.path.abspath(b))[0].lower()
+
+
+def parse_files(paths, root: str | Path | None = None) -> Source:
+    """Parse the files into one Source. With `root`, each file is named relative to it (line.st), so
+    errors, the graph and the exported web data do not depend on where the folder is."""
     source = Source()
     for p in paths:
         p = Path(p)
-        parse_text(p.read_text(encoding="utf-8"), str(p.as_posix()), source)
+        parse_text(p.read_text(encoding="utf-8"), _file_name(p, root), source)
     return source

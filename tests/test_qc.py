@@ -81,7 +81,7 @@ def test_every_device_zone_and_ask_traces(demo):
         sc = demo.scenarios.get(name, {})
         if sc.get("ask"):
             assert tr.why(sc["ask"]).verdict in (
-                "fault", "safety", "interlock", "wait", "on", "stopped", "value")
+                "fault", "safety", "interlock", "wait", "on", "stopped", "value", "error")
 
 
 # --- graph integrity ---------------------------------------------------------------------------

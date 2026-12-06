@@ -68,3 +68,24 @@ test("text from the demo folder is shown as text, never run as HTML", async ({ p
   expect(await page.evaluate(() => window.__xss)).toBeUndefined();
   expect(await page.locator("img[src=x]").count()).toBe(0);
 });
+
+// W-1: a cause that is not one of the inputs was always said to act "through the safety relay"
+test("a latch older than the loaded history is not blamed on the safety relay", async ({ page }) => {
+  await page.goto("#stale_jam/M1");
+  await ready(page);
+  const summary = page.locator("#inputs-summary");
+  await expect(summary).toContainText("latched before the loaded event history");
+  await expect(summary).not.toContainText("safety relay");
+});
+
+test("an e-stop is still explained through the safety relay", async ({ page }) => {
+  await page.goto("#estop_es2/M3");
+  await ready(page);
+  await expect(page.locator("#inputs-summary")).toContainText("safety relay's wiring");
+});
+
+test("a runtime error shows in the browser trace with its file and line", async ({ page }) => {
+  await page.goto("#load_cell_over_range/LC1");
+  await ready(page);
+  await expect(page.locator("body")).toContainText("line.st:68");
+});

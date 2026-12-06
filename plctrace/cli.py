@@ -21,6 +21,7 @@ from pathlib import Path
 import yaml
 
 from . import graph
+from .plant import check
 from .sim.run import load_demo, run_scenario
 from .why import Tracer, render
 
@@ -39,6 +40,8 @@ def _demo(args):
         demo = load_demo(folder)
         for name, text in demo.notes.items():   # a bad note fails here, not as a traceback in the graph build
             graph.parse_note(name, text)
+        for w in check(demo.plant, demo.program):   # wiring that loads but is probably wrong
+            print(f"warning: {w}", file=sys.stderr)
         return demo
     except (OSError, ValueError, KeyError, yaml.YAMLError) as e:     # a broken folder: say what, no traceback
         msg = e.args[0] if isinstance(e, KeyError) and e.args else e
@@ -78,7 +81,7 @@ def _use_color(args) -> bool:
     """Colour on a terminal, unless --no-color or NO_COLOR is set. Turns on ANSI codes on Windows."""
     if args.no_color or os.environ.get("NO_COLOR") or not sys.stdout.isatty():
         return False
-    if os.name == "nt":
+    if sys.platform == "win32":                     # (mypy checks this block only for Windows)
         try:
             import ctypes
             k = ctypes.windll.kernel32

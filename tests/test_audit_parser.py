@@ -169,8 +169,7 @@ END_PROGRAM"""
     ("i : INT := 32767;", "i := i + 1;"),
     ("u : USINT;", "u := u - 1;"),
 ])
-@NO_TYPED_VALUES
-def test_integer_results_stay_in_the_type_range(decl, body):
+def test_integer_results_stay_in_the_type_range(decl, body):  # A-3: fixed, overflow is a runtime error
     e = eng(f"PROGRAM P\nVAR {decl} END_VAR\n{body}\nEND_PROGRAM")
     v = next(iter(e.v[k] for k in e.v if k.startswith("P.")))
     assert (-32768 <= v <= 32767) if "INT :=" in decl else (0 <= v <= 255)

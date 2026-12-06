@@ -53,6 +53,22 @@ END_VAR
 END_FUNCTION_BLOCK
 
 
+(* Scales a raw analog value to engineering units. Everything is INT and the
+   product is not range-checked: raw counts up to 16383 fit, but an analog card
+   reports 32767 for over range or a broken wire, and 32767 * 2 does not fit an
+   INT. The PLC then flags a runtime error on this line. *)
+FUNCTION_BLOCK FB_Scale
+VAR_INPUT
+    Raw  : INT;     (* counts from the analog card *)
+    Gain : INT;     (* units per count *)
+END_VAR
+VAR_OUTPUT
+    Out : INT;
+END_VAR
+    Out := Raw * Gain;
+END_FUNCTION_BLOCK
+
+
 PROGRAM Line
 VAR
     (* operator station *)
@@ -88,6 +104,9 @@ VAR
     LampRun   AT %QX1.0 : BOOL;  (* green lamp: line running *)
     LampFault AT %QX1.1 : BOOL;  (* red lamp: fault or safety open *)
 
+    (* analog *)
+    PalletLoadRaw AT %IW4 : INT;  (* load cell LC1 under the pallet, counts; 32767 = over range *)
+
     (* internal *)
     StartEdge : R_TRIG;      (* START pressed this scan *)
     LineRun   : BOOL;        (* line in RUN mode *)
@@ -97,6 +116,8 @@ VAR
     C3 : FB_Zone;            (* transfer conveyor with pusher *)
     C4 : FB_Zone;            (* conveyor 4 *)
     C5 : FB_Zone;            (* palletiser infeed conveyor *)
+    LoadScale  : FB_Scale;   (* load cell counts to kg *)
+    PalletLoad : INT;        (* load on the pallet, kg (for the HMI) *)
 END_VAR
 
     StartEdge(CLK := StartPb);
@@ -132,4 +153,7 @@ END_VAR
 
     LampRun := LineRun;
     LampFault := AnyFault OR NOT SafetyOk;
+
+    LoadScale(Raw := PalletLoadRaw, Gain := 2);
+    PalletLoad := LoadScale.Out;
 END_PROGRAM

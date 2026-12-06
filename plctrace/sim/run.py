@@ -32,7 +32,7 @@ def load_demo(folder: str | Path) -> Demo:
     sts = sorted(folder.glob("*.st"))
     if not sts:
         raise FileNotFoundError(f"no .st files in {folder}")
-    program = build(parse_files(sts))
+    program = build(parse_files(sts, folder))
     if not (folder / "plant.yaml").exists():
         raise FileNotFoundError(f"no plant.yaml in {folder}: it maps devices to tags (see demo/line/plant.yaml)")
     plant = load_plant(folder / "plant.yaml", program)
@@ -100,6 +100,8 @@ class Sim:
             b.pallet(_flag(act, value))
         elif act == "start":
             self.start_line()
+        elif act == "set":
+            b.set_value(target, value)
         else:
             raise ValueError(f"unknown action {act!r}")
 

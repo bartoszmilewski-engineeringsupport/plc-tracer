@@ -61,3 +61,36 @@ scenarios:
       - {at: 0, do: break_motor, target: M4}
       - {at: 0, do: jam, target: C3}
     run_s: 10
+
+  flutter_pe3:
+    title: PE3 flutters (vibration) - blocked, clear, blocked in three 20 ms scans
+    ask: M1Run
+    steps:
+      - {at: 0, do: eye, target: PE3, value: true}
+      - {at: 0.02, do: eye, target: PE3, value: false}
+      - {at: 0.04, do: eye, target: PE3, value: true}
+      - {at: 0.06, do: eye, target: PE3, value: null}
+    run_s: 5
+
+  jam_pe2_pe4:
+    title: Totes stick at PE2 and PE4 in the same scan
+    ask: M1Run
+    steps:
+      - {at: 0, do: eye, target: PE2, value: true}
+      - {at: 0, do: eye, target: PE4, value: true}
+    run_s: 12
+
+  load_cell_over_range:
+    title: Load cell LC1 reads over range (32767) and the INT scaling overflows
+    ask: PalletLoad
+    steps:
+      - {at: 0, do: set, target: LC1, value: 400}
+      - {at: 2, do: set, target: LC1, value: 32767}
+    run_s: 4
+
+  stale_jam:
+    title: A jam latched 15 minutes ago, older than the 10-minute event history
+    ask: M1Run
+    steps:
+      - {at: 0, do: jam, target: C3}
+    run_s: 900

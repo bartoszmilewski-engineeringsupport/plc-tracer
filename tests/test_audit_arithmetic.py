@@ -58,8 +58,7 @@ def test_integer_arithmetic(expr, want):
     assert val(expr) == want
 
 
-@TYPED
-@pytest.mark.parametrize("decl,body,lo,hi", [
+@pytest.mark.parametrize("decl,body,lo,hi", [   # overflow is a runtime error now
     ("i : INT := 32767;", "i := i + 1;", -2**15, 2**15 - 1),
     ("i : INT := -32768;", "i := i - 1;", -2**15, 2**15 - 1),
     ("i : SINT := 127;", "i := i * 2;", -2**7, 2**7 - 1),
@@ -390,11 +389,16 @@ def test_large_real_values_and_tiny_ones():
 
 # --- the demo line under the stricter rules -----------------------------------------------------
 
-def test_no_demo_scenario_raises_a_runtime_error():
+def test_only_the_overflow_scenario_raises_a_runtime_error():
+    """The stricter rules must not fault the demo by accident: only load_cell_over_range is meant to,
+    and only on the scaling statement."""
     from pathlib import Path
 
     from plctrace.sim.run import load_demo, run_scenario
     demo = load_demo(Path(__file__).parents[1] / "demo" / "line")
     for name in [None, *demo.scenarios]:
-        sim = run_scenario(demo, name)
-        assert not sim.engine.faults, (name, [f.text() for f in sim.engine.faults.values()])
+        faults = run_scenario(demo, name).engine.faults
+        if name == "load_cell_over_range":
+            assert [(f.file, f.line) for f in faults.values()] == [("line.st", 68)]
+        else:
+            assert not faults, (name, [f.text() for f in faults.values()])

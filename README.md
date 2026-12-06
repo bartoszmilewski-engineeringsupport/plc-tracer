@@ -51,8 +51,9 @@ It runs three ways, all on the same graph:
 
 ![The web view: the line, the trace for M1Run, and the plain dependency query beside it](docs/web-view.jpg)
 
-No PLC, no LLM and no API key are needed: the demo is a simulated five-conveyor line with eight fault
-scenarios.
+No PLC, no LLM and no API key are needed: the demo is a simulated five-conveyor line with twelve
+scenarios: eight faults, and four that stress the engine and the tracer (a fluttering eye, two jams
+in one scan, an INT overflow, a latch older than the event history).
 
 ## Quick start
 
@@ -66,11 +67,11 @@ python -m venv .venv
 source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -e ".[mcp,dev]"
 
-plctrace scenarios                   # the eight fault scenarios
+plctrace scenarios                   # the twelve scenarios
 plctrace why M1Run --scenario jam_pe3
 plctrace why C3 --scenario air_low   # a zone or a device name works too: C3, M3, PE3, ES2
 plctrace why M4 --scenario pallet_change --json
-pytest -q                            # 386 tests, 32 known defects as xfails
+pytest -q                            # 506 tests, 23 known defects as xfails
 ```
 
 `--scenario` runs the simulator (start the line, 30 s of normal running, inject the fault), loads the
@@ -150,8 +151,8 @@ trace directly (a zone, a device, or the tag the scenario asks about).
 Relate is the only store. Everything the tracer and the tools know comes from Cypher over one graph:
 
 - **Embedded Python** (`relate-db`): `graph.load` replaces the graph in one transaction with UNWIND
-  batches (about 830 nodes and 1,600 relationships in 60 ms), with indexes on `Tag.path` and `Stmt.id`
-  and a full-text index on the notes. In memory for `--scenario`, a directory store for `--db`.
+  batches (about 830 nodes and 1,600 relationships in 60 ms), with unique keys on `Tag.path`, `Stmt.id`,
+  `Device.name`, `Alarm.code` and `Zone.name`, and a full-text index on the notes. In memory for `--scenario`, a directory store for `--db`.
 - **The tracer** (`plctrace/why.py`) reads only through Cypher: a tag's writers
   (`(:Stmt)-[:WRITES]->(:Tag)`), the event before a given moment
   (`(:Event)-[:CHANGED]->(:Tag) WHERE e.i < $i ORDER BY e.i DESC`), a device's wiring, zone, alarms
@@ -226,8 +227,9 @@ out of range is a runtime error: the statement is skipped and the error is shown
 its file and line.
 
 Not supported: loops, arrays, pointers, methods, calling a user FUNCTION, more than one call of the
-same FB instance per scan. Values are not typed yet: integers do not wrap at their type's limits and
-REAL is computed as 64-bit. TIME and REAL values are not kept in the history, so a timer's elapsed
+same FB instance per scan. A value stored to an integer variable that does not fit its type is a
+runtime error, but the steps of an expression are computed without limits, and REAL is computed as
+64-bit. TIME and REAL values are not kept in the history, so a timer's elapsed
 time in the past shows its current value.
 
 ## Built with

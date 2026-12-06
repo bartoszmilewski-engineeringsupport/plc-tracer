@@ -20,7 +20,7 @@ def test_time_literals():
 
 def test_demo_program_parses():
     s = parse_files([DEMO])
-    assert set(s.pous) == {"fb_zone", "line"}
+    assert set(s.pous) == {"fb_zone", "fb_scale", "line"}
     zone, line = s.pou("FB_Zone"), s.pou("Line")
     assert zone.kind == "FUNCTION_BLOCK" and line.kind == "PROGRAM"
     pe5 = line.var("PE5")

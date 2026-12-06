@@ -50,7 +50,8 @@ ACTIONS = """Each action is a dict: {"do": ACTION, "target": NAME, "value": V, "
 ACTION is one of: press (a button, e.g. S1 START, S2 STOP), hold / release (an e-stop or guard
 door: hold = pressed / open), break_motor / (value false repairs it), jam / clear_jam (a zone or
 its eye, e.g. PE3), eye (force an eye: value true blocked, null normal), air (value true/false),
-pallet (value true = the palletiser holds for a pallet change, false = ready), start (press START).
+pallet (value true = the palletiser holds for a pallet change, false = ready), start (press START),
+set (an analog input's raw counts, e.g. {"do": "set", "target": "LC1", "value": 32767} = over range).
 "at" is seconds from now (default 0)."""
 
 # one pass, so a quote inside a comment or // inside a string cannot hide anything

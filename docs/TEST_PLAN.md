@@ -5,7 +5,7 @@
 | Job | What |
 |---|---|
 | `test` | `pytest` with branch coverage on Python 3.10, 3.11, 3.12, 3.13 and 3.14 (Ubuntu), plus 3.12 on Windows |
-| `lint` | `ruff check plctrace tests` and `mypy plctrace` |
+| `lint` | `ruff check plctrace tests`, and `mypy plctrace` for Linux and for Windows |
 | `security` | `bandit -r plctrace` and `pip-audit` on the installed dependencies |
 | `wheel` | build the wheel, install it in a clean venv on Python 3.10, run `plctrace why` from an empty folder |
 | `web` | the WASM smoke test (`npm run test:web`) and the Playwright tests in Chromium (`npm run test:e2e`) |
@@ -13,10 +13,15 @@
 The tests cover the parser, the engine, the supported IEC subset (CASE, the standard FBs, the
 arithmetic rules), all the scenarios end to end, the tracer's hard cases, the MCP server in-process
 and over stdio, the read-only Cypher guard, the CLI as a subprocess, graph invariants, determinism,
-Hypothesis properties of the expression evaluator, and that `web/data` is fresh. Defects the audit
+Hypothesis properties of the expression evaluator (and random ST expressions against an
+independent IEC reference), parser fuzzing, graph integrity and unique keys, the four bug-hunting
+scenarios (`tests/test_bug_hunt_scenarios.py`), the QC plan v1.0 items (`tests/test_qc_plan.py`: MCP
+answers equal the tracer's for every scenario), a generated 50-zone line with timing bounds
+(`tests/test_scale.py`), and that `web/data` is fresh. Defects the audit
 confirmed but has not fixed are strict xfails: they fail the run if they start passing unnoticed.
 
-Mutation testing (mutmut) is run by hand on Linux, not in CI: see docs/audit/TEST_STRATEGY.md.
+Mutation testing (mutmut) is run by hand on Linux, not in CI (mutmut does not run on Windows); the
+last result is in docs/PROJECT.md, section 13.
 
 The checks below are for manual and exploratory testing after a change. Each one names the layer it
 exercises.
@@ -43,5 +48,5 @@ exercises.
 
 - A property test (Hypothesis) that `evaluate` and `decisive` agree: flipping any deciding term
   must flip the result.
-- An ST mutation loop: random single-token deletions in `line.st`, asserting "parse error, or a
-  trace", never an exception inside `Tracer.why`.
+- Done: the ST mutation loop is `tests/test_parser_fuzz.py` (deleted, duplicated and swapped tokens,
+  stray characters, cut-off files: a clean error, or a program that builds and runs).

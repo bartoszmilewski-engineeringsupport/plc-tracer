@@ -126,3 +126,33 @@ def load_plant(path: str | Path, program: Program) -> Plant:
     alarms = [Alarm(a["code"], a["text"], sig(a["tag"]), a["value"]) for a in data.get("alarms", [])]
     return Plant(data.get("line", "line"), data.get("program", ""), zones, devices, downstream, alarms,
                  dict(data.get("tag_roles", {})))
+
+
+OUTPUT_KINDS = {"lamp"}                     # a device whose `contact` the PLC drives, not reads
+
+
+def check(plant: Plant, program: Program) -> list[str]:
+    """Wiring that loads but is probably wrong: a device on a signal the program never uses the right
+    way, a signal shared by two devices, a physical input or output with no device. Broken references
+    (an unknown signal or device) are errors in load_plant; these are only warnings."""
+    read = {r for w in program.writes for r in w.reads()}
+    written = {w.tag for w in program.writes}
+    feeding = {f for d in plant.devices.values() for f in d.fed_by}   # e.g. e-stops into safety relay K1
+    out: list[str] = []
+    by_signal: dict[str, list[str]] = {}
+    for d in plant.devices.values():
+        for role, path in d.signals.items():
+            by_signal.setdefault(path, []).append(d.name)
+            is_output = role == "run" or (role == "contact" and d.kind in OUTPUT_KINDS)
+            if is_output and path not in written:
+                out.append(f"{d.name} ({d.kind}) is wired to {path}, which the program never writes")
+            if not is_output and path not in read and d.name not in feeding:   # a diagnostic contact
+                out.append(f"{d.name} ({d.kind}) is wired to {path}, which the program never reads")
+    for path, names in sorted(by_signal.items()):
+        if len(names) > 1:
+            out.append(f"{path} is wired to more than one device: {', '.join(sorted(names))}")
+    for path, t in sorted(program.tags.items()):
+        if t.io in ("DI", "AI", "DQ", "AQ") and path not in by_signal:
+            kind = "input" if t.io in ("DI", "AI") else "output"
+            out.append(f"{path} is a physical {kind} wired to no device")
+    return out

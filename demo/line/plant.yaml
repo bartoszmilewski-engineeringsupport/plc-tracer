@@ -55,6 +55,7 @@ devices:
   - {name: ES2, kind: estop, signal: Es2Ok, normally_closed: true, location: "Palletiser fence gate"}
   - {name: GD1, kind: guard_door, signal: DoorClosed, normally_closed: true, location: "Transfer guard at C3, aisle side"}
   - {name: PS1, kind: pressure_switch, signal: AirOk, location: "Valve island at C3, under the pusher; set point 5.5 bar"}
+  - {name: LC1, kind: load_cell, signal: PalletLoadRaw, location: "Under the pallet at PAL1; analog card AI4, channel 0"}
   - {name: H1, kind: lamp, signal: LampRun, location: "Operator station OS1, green"}
   - {name: H2, kind: lamp, signal: LampFault, location: "Operator station OS1, red"}
 

@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { initSync, RelateDb } from "@relate/relate-wasm";
-import { loadGraph, lineStatus, inputsOf, query, EXAMPLES } from "../web/graph.js";
+import { causeRoute, loadGraph, lineStatus, inputsOf, query, EXAMPLES } from "../web/graph.js";
 
 const require = createRequire(import.meta.url);
 initSync({ module: readFileSync(require.resolve("@relate/relate-wasm/relate_bg.wasm")) });
@@ -30,14 +30,13 @@ for (const s of data("index.json").scenarios) {
     const path = d.names[s.ask.toLowerCase()];
     const ins = inputsOf(db, path);
     const cause = d.traces[path].causes[0].tag;
-    // the cause is one of the inputs, or (e-stops, doors) reaches the program only through the
-    // safety relay's wiring, which a query over the program alone cannot see
-    const direct = ins.some(i => i.tag === cause);
-    const viaRelay = query(db, "MATCH (:Tag {short: $c})<-[:WIRED_TO]-(:Device)<-[:FED_BY]-(:Device)-[:WIRED_TO]->(k:Tag) " +
-                               "RETURN k.short AS k", { c: cause }).some(r => ins.some(i => i.tag === r.k));
-    check(direct || viaRelay, `${s.name}: cause ${cause} not reachable from the ${ins.length} inputs`);
+    // the cause is one of the inputs; or (e-stops, doors) reaches the program only through the
+    // safety relay's wiring; or it is a latch set before the loaded history (stale_jam)
+    const route = causeRoute(db, cause, ins);
+    check(route !== "other", `${s.name}: cause ${cause} not reachable from the ${ins.length} inputs`);
+    const how = { input: "", relay: " (via the safety relay)", history: " (latched before the loaded history)" }[route];
     console.log(`${s.name.padEnd(14)} ${String(n.ms).padStart(4)} ms load, ${st.alarms.length} alarm(s), ` +
-                `${s.ask} depends on ${ins.length} inputs, the cause is ${cause}${direct ? "" : " (via the safety relay)"}`);
+                `${s.ask} depends on ${ins.length} inputs, the cause is ${cause}${how}`);
   }
   db.free();
 }

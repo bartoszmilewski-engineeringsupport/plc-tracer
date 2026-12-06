@@ -33,7 +33,7 @@ first), and as a static web page that loads the graph into Relate WASM.
   paths and every write gets its full guard and its own branch condition.
 - A scan engine with IEC timers, edges, latches and counters that logs every change with the values
   the writing statement read, and the values the IF saw when it chose the branch.
-- A simulated five-conveyor line with eight fault scenarios, so it runs without hardware.
+- A simulated five-conveyor line with twelve scenarios, so it runs without hardware.
 - Relate embedded in Python as the only store: one transaction of UNWIND batches per load, indexes,
   a full-text index over the notes, variable-length paths. The tracer reads everything through Cypher.
 - An MCP server (Python SDK) with `why`, `line_status`, `what_if`, `find`, `writers`, `inputs_of`
@@ -71,7 +71,7 @@ path.
 
 ## Accomplishments
 
-- All eight scenarios give the right verdict and root cause, and the right steps to clear them,
+- All twelve scenarios give the right verdict and root cause, and the right steps to clear them,
   including a dirty photo-eye (a cause no line of the program names) and two faults at once.
 - A plain dependency query says M1Run depends on 15 inputs. The tracer names one.
 - The same graph serves a terminal, an AI agent and a browser.

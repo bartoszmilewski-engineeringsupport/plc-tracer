@@ -54,6 +54,30 @@
    "title": "M4 contactor fails while a tote is stuck at C3",
    "ask": "M1Run",
    "file": "double_fault.json"
+  },
+  {
+   "name": "flutter_pe3",
+   "title": "PE3 flutters (vibration) - blocked, clear, blocked in three 20 ms scans",
+   "ask": "M1Run",
+   "file": "flutter_pe3.json"
+  },
+  {
+   "name": "jam_pe2_pe4",
+   "title": "Totes stick at PE2 and PE4 in the same scan",
+   "ask": "M1Run",
+   "file": "jam_pe2_pe4.json"
+  },
+  {
+   "name": "load_cell_over_range",
+   "title": "Load cell LC1 reads over range (32767) and the INT scaling overflows",
+   "ask": "PalletLoad",
+   "file": "load_cell_over_range.json"
+  },
+  {
+   "name": "stale_jam",
+   "title": "A jam latched 15 minutes ago, older than the 10-minute event history",
+   "ask": "M1Run",
+   "file": "stale_jam.json"
   }
  ]
 }

@@ -35,7 +35,18 @@ BUILTINS: dict[str, dict[str, dict[str, str]]] = {
             "hid": {"M": "BOOL"}},
 }
 
-DEFAULTS = {"BOOL": False, "TIME": 0, "REAL": 0.0, "LREAL": 0.0, "STRING": ""}
+DEFAULTS = {"BOOL": False, "TIME": 0, "REAL": 0.0, "LREAL": 0.0, "STRING": "", "WSTRING": ""}
+# the elementary types a variable can have (anything else must be a standard or a declared FB);
+# the same set as the parser's (tests/test_qc_plan.py checks that they agree)
+ELEMENTARY = {"BOOL", "REAL", "LREAL", "TIME", "LTIME", "STRING", "WSTRING", "DATE", "TOD", "DT", *X.INT_RANGE}
+
+
+def check_init(tag: Tag, where: str):
+    """An integer initial value must fit the variable's type, like a typed literal must."""
+    rng = X.INT_RANGE.get(tag.type.upper())
+    if rng and type(tag.init) is int and not rng[0] <= tag.init <= rng[1]:
+        raise ProgramError(f"{where}: initial value {tag.init} does not fit {tag.name} "
+                           f"({tag.type.upper()} {rng[0]}..{rng[1]})")
 
 
 def default_value(typ: str):
@@ -245,6 +256,7 @@ class _Builder:
 
     # instances and tags
     def add_tag(self, tag: Tag):
+        check_init(tag, f"{tag.file}:{tag.line}")
         self.p.tags[tag.path] = tag
         self.p._lower[tag.path.lower()] = tag.path
 
@@ -298,7 +310,10 @@ class _Builder:
                     if member not in self.p.tags:
                         raise ProgramError(f"{where}: {typ}.{k} is a FB instance, not a value to initialise")
                     self.p.tags[member].init = _const(e, where)
+                    check_init(self.p.tags[member], where)
             return
+        if typ.split("[")[0].upper() not in ELEMENTARY:
+            raise ProgramError(f"{where}: unknown type {typ} for {v.name}")
         if v.init is not None and isinstance(v.init, dict):
             raise ProgramError(f"{where}: structure initialiser on {typ}, which is not a FB")
         self.add_tag(Tag(path, v.name, typ, v.section, _io_class(v), owner, pou.name if pou else "",

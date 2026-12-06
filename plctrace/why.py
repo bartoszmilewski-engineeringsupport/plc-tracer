@@ -21,6 +21,7 @@ explained by all its terms, and its NOT-terms (what it waits for) rank first.
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -28,9 +29,10 @@ from . import expr as X
 from .graph import jload_expr
 from .sim.engine import FIELD
 
-MAX_DEPTH = 24
+MAX_DEPTH = 240         # levels of explanation: a 50-zone line in series needs about 110
 SAME_TIME_MS = 500        # terms that changed this close together count as simultaneous
 REMEDY_DEPTH = 6
+FRAMES_PER_LEVEL = 6     # Python calls per level of explain (explain, _explain, _write, ...)
 
 Moment = tuple[int, int]   # (t ms, event number): the state just before that event
 
@@ -172,7 +174,7 @@ class Tracer:
     """Walks the graph. Times in the past are *moments* `(t_ms, i)`: the state just before
     event number `i`, so the order of writes inside one scan is kept."""
 
-    def __init__(self, conn):
+    def __init__(self, conn) -> None:
         self.c = conn
         line = self._one("MATCH (l:Line) RETURN properties(l) AS l")
         if line is None:
@@ -186,6 +188,8 @@ class Tracer:
         self._tags: dict[str, dict] = {}
         self._writers: dict[str, list[dict]] = {}
         self._ctx: dict[str, dict] = {}
+        self._wired: dict[str, dict] | None = None
+        self._alarms_on: dict[str, list[dict]] = {}
         self._values: dict[tuple[str, int], Any] = {}
 
     # --- graph access ---------------------------------------------------------------
@@ -261,12 +265,19 @@ class Tracer:
     def context(self, path: str) -> dict:
         if path in self._ctx:
             return self._ctx[path]
-        dev = self._one(
-            "MATCH (d:Device)-[w:WIRED_TO]->(:Tag {path: $p}) OPTIONAL MATCH (d)-[:IN_ZONE]->(z:Zone) "
-            "RETURN d.name AS name, d.kind AS kind, d.location AS location, d.normally_closed AS nc, "
-            "w.role AS role, z.name AS zone, z.description AS zone_desc", p=path)
-        alarms = self._q("MATCH (a:Alarm)-[:ON]->(:Tag {path: $p}) WHERE a.active "
-                         "RETURN a.code AS code, a.text AS text", p=path)
+        if self._wired is None:             # devices and active alarms: small tables, read once per trace
+            self._wired, self._alarms_on = {}, {}
+            for r in self._q(
+                    "MATCH (d:Device)-[w:WIRED_TO]->(t:Tag) OPTIONAL MATCH (d)-[:IN_ZONE]->(z:Zone) "
+                    "RETURN t.path AS p, d.name AS name, d.kind AS kind, d.location AS location, "
+                    "d.normally_closed AS nc, w.role AS role, z.name AS zone, z.description AS zone_desc "
+                    "ORDER BY d.name, w.role"):
+                self._wired.setdefault(r.pop("p"), r)
+            for r in self._q("MATCH (a:Alarm)-[:ON]->(t:Tag) WHERE a.active "
+                             "RETURN t.path AS p, a.code AS code, a.text AS text ORDER BY a.code"):
+                self._alarms_on.setdefault(r.pop("p"), []).append(r)
+        dev = self._wired.get(path)
+        alarms = self._alarms_on.get(path, [])
         notes = []
         if dev:
             notes = self._q("MATCH (n:Note)-[:ABOUT]->(d:Device {name: $d}) "
@@ -285,7 +296,12 @@ class Tracer:
         if path is None:
             raise KeyError(f"no tag, device or zone called {name!r}")
         self._seen: set = set()
-        root = self.explain(path, None, 0, "target")
+        limit = sys.getrecursionlimit()
+        sys.setrecursionlimit(max(limit, FRAMES_PER_LEVEL * MAX_DEPTH + 1000))   # each level is a few calls deep
+        try:
+            root = self.explain(path, None, 0, "target")
+        finally:
+            sys.setrecursionlimit(limit)
         causes, chain = self._causes(root)
         remedies = self._remedies(root)
         # a cause that is still there must go first (a tote still at the eye)
@@ -346,6 +362,8 @@ class Tracer:
             return self._input(n, at, depth, remedy)
         if depth >= (REMEDY_DEPTH if remedy else MAX_DEPTH):
             n.kind = "depth"
+            if not remedy:
+                n.text = f"depth limit reached ({MAX_DEPTH} levels): ask why {n.short} to go on"
             return n
         if at is None:
             cur = [w for w in self.writers(path) if w["last_t"] == self.now]
@@ -717,8 +735,13 @@ class Tracer:
         return out
 
     def _verdict(self, root: Node, causes: list[Node]) -> str:
-        if root.fault:
-            return "error"
+        n = root
+        while True:                       # x := y copies: y's runtime error is x's too (as rendered, folded)
+            if n.fault:
+                return "error"
+            if not (n.passthrough and len(n.children) == 1):
+                break
+            n = n.children[0]
         if causes and root.value is False:
             return causes[0].verdict
         if root.value is False:

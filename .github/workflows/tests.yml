@@ -50,6 +50,7 @@ jobs:
       - run: pip install -e ".[lint]"
       - run: ruff check plctrace tests
       - run: mypy plctrace
+      - run: mypy --platform win32 plctrace     # the Windows-only console code
 
   security:
     runs-on: ubuntu-latest

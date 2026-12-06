@@ -77,6 +77,7 @@ class Engine:
         self._writes = {w.id: w for w in program.writes}
         self._reads = {w.id: w.reads() for w in program.writes}
         self._fb: dict[str, dict[str, Any]] = {}
+        self._ranges = {p: X.INT_RANGE[t.type] for p, t in program.tags.items() if t.type in X.INT_RANGE}
         self._tracked = {p for p, t in program.tags.items() if t.type not in ("TIME", "LTIME", "REAL", "LREAL")}
         # VAR_TEMP is set back to its initial value at every call of its POU (IEC 61131-3)
         self._temps: dict[str, list[tuple[str, Any]]] = {}
@@ -169,7 +170,9 @@ class Engine:
     def _exec(self, st, kept: list[int]) -> bool:
         """Run one statement; False when a RETURN ended the body."""
         if isinstance(st, RAssign):
-            self._write(st.id, st.tag, self._eval(st.expr))
+            value = self._eval(st.expr)
+            self._fits(st.tag, value)
+            self._write(st.id, st.tag, value)
         elif isinstance(st, RIf):
             snap: dict[str, Any] = {}
             for cond, b in st.branches:
@@ -196,7 +199,12 @@ class Engine:
                     return False
             self._keep_if_return(st, snap, kept)
         elif isinstance(st, RCall):
-            vals = [(pin, self._eval(e)) for pin, e in st.inputs]   # all first: a fault writes none
+            # inputs: all evaluated and checked first, so a bad one writes none of them and the FB does
+            # not run. Outputs are checked after the body ran: a bad one is copied to none of the
+            # caller's variables, but the FB's own state has already changed, as the call did run.
+            vals = [(pin, self._eval(e)) for pin, e in st.inputs]
+            for pin, val in vals:
+                self._fits(pin, val)
             for pin, val in vals:
                 self._write(f"{st.id}:{pin.rsplit('.', 1)[1]}", pin, val)
             if st.builtin:
@@ -205,10 +213,20 @@ class Engine:
                 self._reset_temps(st.inst)
                 self._run(self.p.bodies[st.inst])
             for target, src in st.outputs:
+                self._fits(target, self.v[src])
+            for target, src in st.outputs:
                 self._write(f"{st.id}:=>{target}", target, self.v[src])
         elif isinstance(st, RReturn):
             return False
         return True
+
+    def _fits(self, path: str, value: Any):
+        """An integer that does not fit the variable's type is a runtime error (IEC 61131-3 lists
+        "result exceeds the range of the data type" as an error), not a silently wider value."""
+        rng = self._ranges.get(path)
+        if rng is not None and type(value) is int and not rng[0] <= value <= rng[1]:
+            t = self.p.tags[path]
+            raise X.EvalError(f"{t.type} overflow: {value} does not fit {t.name} ({t.type} {rng[0]}..{rng[1]})")
 
     def _fault(self, st, err: Exception):
         f = self.faults.get(st.id)

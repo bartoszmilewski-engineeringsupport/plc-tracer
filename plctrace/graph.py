@@ -62,6 +62,20 @@ def parse_note(name: str, text: str) -> dict:
             "text": body.strip(), "file": name}
 
 
+# the key of each node label: a unique constraint (it also indexes the property). A tag's key is its full
+# path: its name repeats in every FB instance (each zone has a Fault).
+KEYS = {"tag_path": ("Tag", "path"), "device_name": ("Device", "name"), "stmt_id": ("Stmt", "id"),
+        "alarm_code": ("Alarm", "code"), "zone_name": ("Zone", "name")}
+
+
+def _keys(conn):
+    have = {r["name"]: r for r in conn.execute("SHOW INDEXES", {})}
+    for name, (label, prop) in KEYS.items():
+        if name in have and not have[name]["owningConstraint"]:
+            conn.execute(f"DROP INDEX {name}")      # a store written before the keys were constraints
+        conn.execute(f"CREATE CONSTRAINT {name} IF NOT EXISTS FOR (n:{label}) REQUIRE n.{prop} IS UNIQUE")
+
+
 def connect(path: str = ":memory:", read_only: bool = False):
     """Open a graph. A store opened read-only takes no writer lock (other readers can open it too),
     refuses writes in the engine itself, and is never created when it is missing."""
@@ -100,6 +114,7 @@ def load(conn, demo: Demo, engine: Engine | None = None, scenario: str | None = 
     conn.autocommit = False
     try:
         conn.execute("MATCH (n) DETACH DELETE n")
+        _keys(conn)
         faults = list(engine.faults.values()) if engine else []
         conn.execute("CREATE (:Line {name: $name, program: $prog, scenario: $sc, t: $t, title: $title, "
                      "history_from: $hf, faults: $faults, fault_stmts: $fstmts, fault_active: $fact})",
@@ -129,7 +144,6 @@ def load(conn, demo: Demo, engine: Engine | None = None, scenario: str | None = 
                  "addr": t.addr or "", "comment": t.comment, "owner": t.owner, "pou": t.pou,
                  "value": values[t.path], "file": t.file, "line": t.line, "role": plant.role(p.short(t.path))}
                 for t in p.tags.values()])
-        conn.execute("CREATE INDEX tag_path IF NOT EXISTS FOR (t:Tag) ON (t.path)")
         _batch(conn, "UNWIND $rows AS r MATCH (t:Tag {path: r.path}), (i:Instance {path: r.owner}) "
                      "CREATE (t)-[:OF]->(i)",
                [{"path": t.path, "owner": t.owner} for t in p.tags.values() if t.owner in p.instances])
@@ -149,7 +163,6 @@ def load(conn, demo: Demo, engine: Engine | None = None, scenario: str | None = 
                 "last_reads": jdump(last.reads) if last else "",
             })
         _batch(conn, "UNWIND $rows AS r CREATE (s:Stmt) SET s = r", stmts)
-        conn.execute("CREATE INDEX stmt_id IF NOT EXISTS FOR (s:Stmt) ON (s.id)")
         _batch(conn, "UNWIND $rows AS r MATCH (s:Stmt {id: r.id}), (t:Tag {path: r.tag}) CREATE (s)-[:WRITES]->(t)",
                [{"id": w.id, "tag": w.tag} for w in p.writes])
         reads, feeds = [], set()

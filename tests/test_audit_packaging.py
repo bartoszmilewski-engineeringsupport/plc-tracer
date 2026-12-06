@@ -43,3 +43,40 @@ def test_installed_layout_falls_back_to_the_packaged_demo(tmp_path, monkeypatch)
     fake.parent.mkdir(parents=True)
     monkeypatch.setattr(cli, "__file__", str(fake))
     assert cli._default_demo() == fake.parent / "demo" / "line"
+
+
+def test_source_paths_do_not_depend_on_where_the_demo_is(monkeypatch):
+    """The web data is committed and compared in CI: a file path in it must not carry the local folder
+    (it carried C:/Projects/... once, which failed CI on every other machine and published the path)."""
+    from plctrace.sim.run import load_demo
+    absolute = load_demo((ROOT / "demo" / "line").resolve())
+    monkeypatch.chdir(ROOT)
+    relative = load_demo(Path("demo") / "line")
+    files = {t.file for t in absolute.program.tags.values() if t.file}
+    assert files == {"line.st"}
+    assert files == {t.file for t in relative.program.tags.values() if t.file}
+
+
+def test_committed_web_data_holds_no_local_paths():
+    for f in (ROOT / "web" / "data").glob("*.json"):
+        text = f.read_text(encoding="utf-8")
+        assert ":/" not in text.replace("https://", "").replace("http://", ""), f"{f.name} holds an absolute path"
+        assert str(ROOT.as_posix()) not in text and "\\\\" not in text
+
+
+def test_a_linked_st_file_keeps_its_name_in_the_folder(tmp_path):
+    """A .st file that is a link to a file elsewhere: named as it is in the demo folder, no ValueError."""
+    import shutil
+
+    from plctrace.sim.run import load_demo
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    folder = tmp_path / "line"
+    shutil.copytree(Path(__file__).parents[1] / "demo" / "line", folder)
+    (folder / "line.st").replace(outside / "real.st")
+    try:
+        (folder / "line.st").symlink_to(outside / "real.st")
+    except OSError:
+        pytest.skip("this account cannot make symbolic links (Windows without developer mode)")
+    demo = load_demo(folder)
+    assert {w.file for w in demo.program.writes} == {"line.st"}

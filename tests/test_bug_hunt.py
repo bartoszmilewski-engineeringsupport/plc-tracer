@@ -18,7 +18,7 @@ from plctrace.program import build
 from plctrace.sim.engine import Engine
 from plctrace.sim.run import Demo, Sim, load_demo, run_scenario
 from plctrace.st.parser import parse_text
-from plctrace.why import Tracer, decisive
+from plctrace.why import MAX_DEPTH, Tracer, decisive
 
 DEMO = Path(__file__).parents[1] / "demo" / "line"
 
@@ -130,13 +130,14 @@ END_PROGRAM"""))
 
 
 def test_deep_chains_are_cut_not_fatal():
-    n = 30
+    n = MAX_DEPTH + 10                     # longer than the tracer follows
     decl = ", ".join(["In"] + [f"X{i}" for i in range(1, n + 1)])
     body = "\n".join("X1 := In;" if i == 1 else f"X{i} := X{i - 1};" for i in range(1, n + 1))
     t = run_src(f"PROGRAM P\nVAR {decl} : BOOL; END_VAR\n{body}\nEND_PROGRAM",
                 [{"In": True}, 2]).why(f"X{n}")
     assert t.target.value is True
-    assert any(x.kind == "depth" for x in walk(t.target))
+    cut = [x for x in walk(t.target) if x.kind == "depth"]
+    assert cut and "depth limit reached" in cut[0].text
 
 
 def test_logic_cycle_is_reported_not_fatal():

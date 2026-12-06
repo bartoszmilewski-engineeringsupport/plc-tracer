@@ -142,13 +142,13 @@ conveyors away, through two function block instances, a timer and a latch, in ab
 | Expressions | `plctrace/expr.py` | Evaluates BOOL, integer, REAL and TIME expressions with IEC rules (integer division truncates toward zero, MOD takes the dividend's sign, AND/OR/XOR on integers are bitwise), and finds the **deciding terms** of an expression. Division by zero and out-of-range conversions are errors, never a silent value. |
 | Scan engine | `plctrace/sim/engine.py` | Runs the program scan by scan like a PLC, with IEC timers and function blocks (TON, TOF, TP, R_TRIG, F_TRIG, SR, RS, CTU, CTD). Logs every change of a BOOL or integer tag as an **event**, with the values the writing statement read. |
 | Conveyor simulator | `plctrace/sim/beltline.py`, `run.py` | A physical model of the demo line: totes moving on belts, photo-eyes, motor contactors with feedback, the safety relay, air pressure, the palletiser. Scenarios inject faults (a jam, a broken motor, an e-stop...). |
-| Graph loader | `plctrace/graph.py` | Writes the program, plant, alarms, notes and events into Relate in one transaction, with indexes and a full-text index on the notes. |
+| Graph loader | `plctrace/graph.py` | Writes the program, plant, alarms, notes and events into Relate in one transaction, with a unique key per node type and a full-text index on the notes. |
 | Tracer | `plctrace/why.py` | Answers `why(tag)` by reading the graph with Cypher, and renders the answer as text (coloured in a terminal) or JSON. |
 | CLI | `plctrace/cli.py` | `plctrace why / scenarios / load / cypher / web / mcp`. |
 | MCP server | `plctrace/server.py` | Lets an AI assistant ask the line questions through tools. |
 | Web export + page | `plctrace/web.py`, `web/` | Exports each scenario to JSON; a static page loads it into Relate WASM in the browser. |
-| Demo | `demo/line/` | The ST program, `plant.yaml`, `scenarios.yaml` and six maintenance notes. |
-| Tests | `tests/` | 386 pytest tests (plus 32 known open defects kept as strict xfails), a Node smoke test of the browser data, and 5 Playwright browser tests. |
+| Demo | `demo/line/` | The ST program, `plant.yaml`, `scenarios.yaml` (twelve scenarios) and six maintenance notes. |
+| Tests | `tests/` | 506 pytest tests (plus 23 known open defects kept as strict xfails), a Node smoke test of the browser data, and 8 Playwright browser tests. |
 
 ---
 
@@ -271,6 +271,10 @@ the door go through safety relay K1.
 | `pallet_change` | `M4Run` | the palletiser changes a pallet | WAIT: normal, not a fault |
 | `dirty_eye_pe2` | `M1Run` | PE2's lens is dirty: it reads blocked with no tote there | FAULT: PE2 blocked, latched jam; clean PE2, press START |
 | `double_fault` | `M1Run` | contactor KM4 fails while a tote is stuck at C3 | FAULT: M4 feedback missing. C3 stopped first, so its jam never latched |
+| `flutter_pe3` | `M1Run` | PE3 reads blocked, clear, blocked in three 20 ms scans | ON: the jam timer restarts each time, nothing latches |
+| `jam_pe2_pe4` | `M1Run` | totes stick at PE2 and PE4 in the same scan | FAULT: both eyes, both alarms, both to clear before START |
+| `load_cell_over_range` | `PalletLoad` | load cell LC1 reads 32767 (over range); `FB_Scale` multiplies it by 2 | ERROR: INT overflow at `line.st:68`, statement skipped, the line runs on |
+| `stale_jam` | `M1Run` | a jam latched 15 minutes ago, older than the 10-minute history | FAULT: C3.Fault latched before the loaded history; A302 |
 
 The `estop_es2` and `door_open` cases matter: ES2 and GD1 are **not** inputs of the program logic at
 all. They act through the safety relay's wiring. A query over the program alone never finds them; the
@@ -370,8 +374,9 @@ F_TRIG, SR, RS, CTU, CTD. This is a tested subset of IEC 61131-3, not a claim of
 
 - No loops, arrays, pointers, methods or OOP extensions; EXIT is rejected.
 - A user FUNCTION can be declared but not called yet.
-- Values are not typed yet: integer arithmetic does not wrap at the type's limits (`INT` 32767 + 1
-  gives 32768, not -32768), and REAL is computed as 64-bit, like LREAL.
+- A value stored to an integer variable that does not fit its type (`INT` 32767 + 1) is a runtime
+  error, but the steps inside an expression are computed without limits, and REAL is computed as
+  64-bit, like LREAL.
 - One call per FB instance per scan.
 - When two things stop a motor at once, the trace ranks them and shows the top one; the second one
   shows up once the first is fixed. In some cases the ranking blames a start or ready signal instead
@@ -379,6 +384,8 @@ F_TRIG, SR, RS, CTU, CTD. This is a tested subset of IEC 61131-3, not a claim of
 - TIME and REAL values are not kept in the history (a timer's past elapsed time shows its current
   value).
 - The graph holds the last 10 minutes of events; a value held since before that says so.
+- The tracer follows a chain up to 240 levels deep and marks where it stops (`why` that tag to go
+  on); the static dependency query (`inputs_of`, the page's list) follows 40 FEEDS hops.
 - Values come from the built-in simulator, not yet from a real PLC.
 - The tracer explains logic; it does not know about things the program does not see (a belt slipping
   on a running motor, for example).
@@ -398,21 +405,34 @@ F_TRIG, SR, RS, CTU, CTD. This is a tested subset of IEC 61131-3, not a claim of
 ## 13. How it was built and tested
 
 - Python 3.10+, Lark for the grammar, `relate-db` and `@relate/relate-wasm`, the MCP Python SDK.
-- **386 pytest tests**: parser, program model, engine, all the scenarios end to end, tricky tracer
+- **506 pytest tests**: parser, program model, engine, all the scenarios end to end, tricky tracer
   cases (seal-ins, nested IFs, RETURN guards, counters, TOF/TP), the MCP server in-process and over
   stdio, the read-only guard, the CLI, packaging, and the web export. A Node smoke test loads every
-  exported scenario into Relate WASM and runs the page's own queries; 5 Playwright tests drive the
+  exported scenario into Relate WASM and runs the page's own queries; 8 Playwright tests drive the
   page in Chromium.
+- **Robustness**: a fuzzer mutates the demo program (deleted, duplicated and swapped tokens, stray
+  characters, cut-off files); 5,000 mutants gave only clean parse or program errors, or programs that
+  ran. Syntax errors are pinned to their exact line and column. Graph integrity tests count every
+  relationship type against the program and plant model, and `plant.yaml` wiring that loads but is
+  probably wrong (a lamp nobody drives, a signal on two devices, an input no device feeds) is
+  reported as a warning.
+- **Scale**: a generated 50-zone line (the demo's `FB_Zone` 50 times in series, 1,214 tags, 159
+  physical I/O, three air switches each shared by many zones, a seal-in latch). On a desktop PC 1,000
+  scans take 1.2 s, loading the graph 0.7 s, and `why M1Run` with a jam in the last zone walks the
+  whole line in about 40 ms. The tracer follows up to 240 levels (about 110 for this line) and says
+  so where it stops; each node is explained once, so diamonds and seal-ins do not loop.
 - **Arithmetic and the IEC subset**: integer division and MOD with every sign, large LINT values,
   REAL precision and overflow, Boolean and bitwise logic, operator precedence, comparisons, every
   conversion with values outside the destination range, invalid function arguments, division by
   zero, CASE, and the standard FBs against the bodies in the standard. Hypothesis checks properties
-  such as `(a / b) * b + a MOD b = a` over the full 64-bit range.
+  such as `(a / b) * b + a MOD b = a` over the full 64-bit range, and generates random ST
+  expressions that the engine must evaluate as an independent IEC reference does, printed both fully
+  parenthesised and with the fewest parentheses precedence allows (10,000 checked).
 - **An independent quality audit** (December 2026): every confirmed defect got a failing test first,
   then the fix. Defects that need a design decision (typed values, cause ranking, user FUNCTION
   calls) are kept as strict xfails, so the suite fails if one changes without notice.
 - **Tooling**: Ruff and Mypy are clean, Bandit finds no issues, pip-audit finds no known
-  vulnerabilities. Branch coverage is 92%. Mutation testing of `expr.py` with mutmut killed 363 of
+  vulnerabilities. Branch coverage is 93%. Mutation testing of `expr.py` with mutmut killed 363 of
   522 mutants with the arithmetic tests alone.
 - **CI** (GitHub Actions) runs on every push: pytest with coverage on Python 3.10 to 3.14 and on
   Windows, lint and type checks, the security scans, a wheel installed in a clean venv, and the

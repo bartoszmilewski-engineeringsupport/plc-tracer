@@ -43,6 +43,7 @@ class BeltLine:
         self.pressed: dict[str, int] = {}    # button -> release time (ms)
         self.held: set[str] = set()          # e-stops pressed, doors open: devices not healthy
         self.air_ok = True
+        self.analog: dict[str, int] = {}     # load cells and other analog inputs: raw counts
         self.pallet_hold = False
         self.pallet_busy_until = 0
         self.delivered = 0
@@ -87,6 +88,13 @@ class BeltLine:
             self.eye_forced.pop(name, None)
         else:
             self.eye_forced[name] = blocked
+
+    def set_value(self, device: str | None, value):
+        """Set an analog input's raw value (counts; the card reports 32767 for over range)."""
+        name = self._device(device, ("load_cell",), "set")
+        if type(value) is not int or not -32768 <= value <= 32767:
+            raise ValueError(f"set needs a 'value': raw counts -32768..32767, got {value!r}")
+        self.analog[name] = value
 
     def air(self, ok: bool):
         self.air_ok = ok
@@ -209,6 +217,8 @@ class BeltLine:
                 val = self.air_ok
             elif d.kind == "safety_relay":
                 val = all(f not in self.held for f in d.fed_by)
+            elif d.kind == "load_cell":
+                val = self.analog.get(d.name, 0)
             else:
                 continue
             e.set_input(d.signals["contact"], val)
